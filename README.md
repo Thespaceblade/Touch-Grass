@@ -1,9 +1,21 @@
-# Touch Grass
+<h1 align="center">Touch Grass</h1>
 
-An in-person, location-based party game for iPhone. Players draw a play zone (“bubble”) on the map, join with a code, and use GPS + Bluetooth proximity so the phones handle tagging while everyone runs.
+<p align="center">A backyard party game for iPhone. Draw a bubble on the map, and go run.</p>
 
-**Site:** [thespaceblade.github.io/Touch-Grass](https://thespaceblade.github.io/Touch-Grass/)  
-**Repo:** [github.com/Thespaceblade/Touch-Grass](https://github.com/Thespaceblade/Touch-Grass)
+<p align="center">
+  <a href="https://thespaceblade.github.io/Touch-Grass/"><b>Visit the site</b></a>
+</p>
+
+<a href="https://thespaceblade.github.io/Touch-Grass/"><img src=".github/images/hero.jpg" width="100%" alt="Touch Grass"></a>
+
+Players draw a play zone on the map and join with a code. GPS and Bluetooth handle the tagging while everyone runs.
+
+<p align="center">
+  <img src=".github/images/gameSelection.jpg" width="24%" alt="Choosing a game mode">
+  <img src=".github/images/manhuntActive.jpg" width="24%" alt="Manhunt">
+  <img src=".github/images/zombieActive.jpg" width="24%" alt="Zombie Tag">
+  <img src=".github/images/ctfActive.jpg" width="24%" alt="Capture the Flag">
+</p>
 
 ## Game modes
 
