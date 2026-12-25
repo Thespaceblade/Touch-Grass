@@ -1,4 +1,10 @@
-<h1 align="center">Touch Grass</h1>
+<a href="https://thespaceblade.github.io/Touch-Grass/">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset=".github/images/cover.jpg">
+    <source type="image/avif" srcset=".github/images/cover.avif">
+    <img src=".github/images/cover.webp" width="100%" alt="Touch Grass: draw a bubble on the map, then go run">
+  </picture>
+</a>
 
 <p align="center">A backyard party game for iPhone. Draw a bubble on the map, and go run.</p>
 
