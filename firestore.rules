@@ -42,6 +42,9 @@ service cloud.firestore {
       let after = request.resource.data.gameState;
       return before == after
         || (before == 'lobby' && (after == 'active' || after == 'flagPlacement'))
+        // Host leaving closes the lobby for everyone (`leaveSession`).
+        || (before == 'lobby' && after == 'ended'
+          && request.resource.data.get('endReason', null) == 'hostLeft')
         || (before == 'flagPlacement' && (after == 'active' || after == 'ended'))
         || (before == 'active' && after == 'ended')
         || (before == 'ended' && after == 'lobby');

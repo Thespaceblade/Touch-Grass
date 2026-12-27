@@ -268,6 +268,37 @@ describe("Host game-state transitions", () => {
     );
   });
 
+  it("allows host to close a lobby by leaving", async () => {
+    await seedSession("start-6", "lobby");
+    const db = testEnv.authenticatedContext("host-auth").firestore();
+
+    await assertSucceeds(
+      db.doc("sessions/start-6").update({
+        gameState: "ended",
+        endReason: "hostLeft",
+      })
+    );
+  });
+
+  it("denies ending a lobby for any reason other than the host leaving", async () => {
+    await seedSession("start-7", "lobby");
+    const db = testEnv.authenticatedContext("host-auth").firestore();
+
+    await assertFails(db.doc("sessions/start-7").update({ gameState: "ended" }));
+  });
+
+  it("denies a guest closing the lobby", async () => {
+    await seedSession("start-8", "lobby");
+    const db = testEnv.authenticatedContext("guest-auth").firestore();
+
+    await assertFails(
+      db.doc("sessions/start-8").update({
+        gameState: "ended",
+        endReason: "hostLeft",
+      })
+    );
+  });
+
   it("denies stale host lobby writes after the game is active", async () => {
     await seedSession("start-2", "active");
     const db = testEnv.authenticatedContext("host-auth").firestore();
