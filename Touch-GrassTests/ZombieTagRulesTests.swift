@@ -125,9 +125,11 @@ final class ZombieTagRulesTests: XCTestCase {
     }
 
     func testAlwaysLeavesAHuman() {
-        let ids = makeLobby(guests: 2, zombieCount: 9)
+        let ids = makeLobby(guests: 2, zombieCount: 3)
         ids.forEach { gameService.setHunter(playerId: $0) }
         gameService.beginGame()
+
+        XCTAssertEqual(gameService.gameState, .active)
 
         XCTAssertEqual(gameService.session?.players.filter { $0.role == .human }.count, 1)
     }
