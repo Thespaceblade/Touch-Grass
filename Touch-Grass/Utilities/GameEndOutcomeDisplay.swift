@@ -28,7 +28,14 @@ struct GameEndOutcomeDisplay: Equatable, Sendable {
         gameStats: GameStats
     ) -> GameEndOutcomeDisplay {
         guard let winner else {
-            return .noResult
+            guard gameType == .captureTheFlag else { return .noResult }
+            return .init(
+                eyebrow: "RESULT",
+                title: "No Winner",
+                subtitle: "The game ended before a team got both flags.",
+                isDraw: false,
+                isNeutral: true
+            )
         }
 
         switch gameType {
@@ -99,7 +106,7 @@ struct GameEndOutcomeDisplay: Equatable, Sendable {
                 return .init(
                     eyebrow: "WINNER",
                     title: "Team A Wins!",
-                    subtitle: ctfScoreSubtitle(session: session),
+                    subtitle: "Both flags reached their safe zone.",
                     isDraw: false,
                     isNeutral: false
                 )
@@ -107,7 +114,7 @@ struct GameEndOutcomeDisplay: Equatable, Sendable {
                 return .init(
                     eyebrow: "WINNER",
                     title: "Team B Wins!",
-                    subtitle: ctfScoreSubtitle(session: session),
+                    subtitle: "Both flags reached their safe zone.",
                     isDraw: false,
                     isNeutral: false
                 )

@@ -883,6 +883,8 @@ final class GameService: ObservableObject {
 
         // CTF-specific validation
         if session.gameType == .captureTheFlag {
+            CTFRules.fillTeams(in: &session)
+
             // CTF requires at least 2 players
             guard session.players.count >= 2 else {
                 setBeginGameFailure(
@@ -913,14 +915,13 @@ final class GameService: ObservableObject {
                 return nil
             }
 
-            // Check flag players if any are designated
+            // Each team needs a flag player
             let teamAFlag = session.players.first { $0.team == .teamA && $0.isFlag }
             let teamBFlag = session.players.first { $0.team == .teamB && $0.isFlag }
 
-            // If one team has a flag player, both must have one
-            if (teamAFlag != nil && teamBFlag == nil) || (teamAFlag == nil && teamBFlag != nil) {
+            guard teamAFlag != nil && teamBFlag != nil else {
                 setBeginGameFailure(
-                    "Both teams must have a flag player designated, or neither team. Please designate flag players in Team Management.",
+                    "Each team needs a flag player. Pick them in Team Management.",
                     action: .openTeamManagement
                 )
                 return nil
@@ -946,7 +947,7 @@ final class GameService: ObservableObject {
         let minHunters = 1
         #endif
         print("   🔍 Validation: hunterCount = \(session.hunterCount)")
-        guard session.hunterCount >= minHunters else {
+        guard session.gameType == .captureTheFlag || session.hunterCount >= minHunters else {
             setBeginGameFailure(
                 "Cannot begin game: Need at least \(minHunters) hunter(s). Currently \(session.hunterCount).",
                 action: .dismiss
@@ -1018,9 +1019,12 @@ final class GameService: ObservableObject {
         if session.gameType == .zombieTag {
             ZombieTagRules.assignStartingRoles(in: &session)
         } else if session.gameType == .captureTheFlag {
-            // CTF: Assign teams and initialize flags
-            assignCTFTeams(session: &session)
-            initializeCTFFlags(session: &session)
+            // CTF: teams were set in the lobby. Flags are players, not map markers,
+            // and the zone never shrinks.
+            session.flags = []
+            session.flagCarriers = [:]
+            session.winningTeam = nil
+            bubble.enableShrinking = false
         } else {
             // Manhunt: Assign hunters based on game number
             if session.gameNumber == 1 {
@@ -1044,19 +1048,9 @@ final class GameService: ObservableObject {
             session.teamASafeZone = nil
             session.teamBSafeZone = nil
             
-            // Check if both flag players exist
-            let teamAFlag = session.players.first { $0.team == .teamA && $0.isFlag }
-            let teamBFlag = session.players.first { $0.team == .teamB && $0.isFlag }
-            
-            if teamAFlag != nil && teamBFlag != nil {
-                // Reset flag placement status
-                session.teamAFlagPlaced = false
-                session.teamBFlagPlaced = false
-                session.gameState = .flagPlacement
-            } else {
-                // No flag players - go straight to active
-                session.gameState = .active
-            }
+            session.teamAFlagPlaced = false
+            session.teamBFlagPlaced = false
+            session.gameState = .flagPlacement
         } else {
             session.gameState = .active
         }
@@ -1114,17 +1108,6 @@ final class GameService: ObservableObject {
             currentPlayer = updatedPlayer
         }
         
-        // For CTF without flag players (goes straight to active), start the timer now
-        if session.gameType == .captureTheFlag && session.gameState == .active {
-            // Check if bubble.startTime hasn't been set yet (it will be nil/old)
-            if var updatedBubble = session.bubble {
-                updatedBubble.startTime = Date()
-                session.bubble = updatedBubble
-                self.session = session
-                print("⏱️ CTF game timer started (no flag placement, bubble.startTime set to: \(updatedBubble.startTime))")
-            }
-        }
-        
         print("✅ Game state changed to: \(self.gameState)")
         print("✅ Session gameState: \(session.gameState)")
         if let bubble = session.bubble {
@@ -1146,89 +1129,6 @@ final class GameService: ObservableObject {
     }
     
     // MARK: - Role Assignment
-    
-    // Assign teams for Capture The Flag (balanced teams)
-    private func assignCTFTeams(session: inout GameSession) {
-        guard session.players.count >= 2 else {
-            print("⚠️ CTF requires at least 2 players")
-            return
-        }
-        
-        // Reset all players to alive
-        for i in 0..<session.players.count {
-            session.players[i].isAlive = true
-        }
-        
-        // Shuffle players and split into two teams
-        let shuffled = session.players.shuffled()
-        let midpoint = shuffled.count / 2
-        
-        // Assign Team A (first half)
-        for i in 0..<midpoint {
-            if let index = session.players.firstIndex(where: { $0.id == shuffled[i].id }) {
-                session.players[index].role = .teamA
-                print("🔵 Assigned Team A: \(session.players[index].displayName)")
-            }
-        }
-        
-        // Assign Team B (second half)
-        for i in midpoint..<shuffled.count {
-            if let index = session.players.firstIndex(where: { $0.id == shuffled[i].id }) {
-                session.players[index].role = .teamB
-                print("🔴 Assigned Team B: \(session.players[index].displayName)")
-            }
-        }
-    }
-    
-    // Initialize flags for CTF
-    private func initializeCTFFlags(session: inout GameSession) {
-        guard let bubble = session.bubble else {
-            print("⚠️ Cannot initialize CTF flags: no bubble configured")
-            return
-        }
-        
-        // Calculate base positions (opposite sides of bubble)
-        let center = bubble.currentCenter()
-        let radius = bubble.currentRadius(at: Date())
-        
-        // Team A base (north of center)
-        let teamABase = CLLocationCoordinate2D(
-            latitude: center.latitude + (radius * 0.3 / 111000.0), // ~30% of radius north
-            longitude: center.longitude
-        )
-        
-        // Team B base (south of center)
-        let teamBBase = CLLocationCoordinate2D(
-            latitude: center.latitude - (radius * 0.3 / 111000.0), // ~30% of radius south
-            longitude: center.longitude
-        )
-        
-        session.teamABase = teamABase
-        session.teamBBase = teamBBase
-        
-        // Create flags at their bases
-        let flagA = Flag(
-            team: .teamA,
-            latitude: teamABase.latitude,
-            longitude: teamABase.longitude,
-            isAtBase: true
-        )
-        
-        let flagB = Flag(
-            team: .teamB,
-            latitude: teamBBase.latitude,
-            longitude: teamBBase.longitude,
-            isAtBase: true
-        )
-        
-        session.flags = [flagA, flagB]
-        session.teamAScore = 0
-        session.teamBScore = 0
-        
-        print("🚩 CTF flags initialized")
-        print("   Team A base: \(teamABase.latitude), \(teamABase.longitude)")
-        print("   Team B base: \(teamBBase.latitude), \(teamBBase.longitude)")
-    }
     
     private func assignRandomHunters(session: inout GameSession, count: Int) {
         print("🎯 assignRandomHunters called with count: \(count), total players: \(session.players.count)")
@@ -1355,10 +1255,10 @@ final class GameService: ObservableObject {
         }
     }
     
-    // Host override: Manually set a player as hunter
+    // Move a player to a team (CTF). Players can switch themselves; the host can move anyone.
     func setTeam(playerId: String, team: Flag.Team) {
-        guard isCurrentPlayerSessionHost() else {
-            print("❌ Only host can change teams")
+        guard currentPlayer?.id == playerId || isCurrentPlayerSessionHost() else {
+            print("❌ Only the player themselves or host can change teams")
             return
         }
         guard session?.gameState == .lobby else {
@@ -1366,13 +1266,16 @@ final class GameService: ObservableObject {
             return
         }
 
-        commitLobbySessionInBackground { session in
+        commitLobbySessionInBackground(requireHost: false) { session in
             guard let index = session.players.firstIndex(where: { $0.id == playerId }) else {
                 Swift.print("❌ Cannot set team: player not found in server roster")
                 return
             }
-            let newRole: PlayerRole = team == .teamA ? .teamA : .teamB
-            session.players[index].role = newRole
+            guard session.players[index].team != team else { return }
+            session.players[index].role = team == .teamA ? .teamA : .teamB
+            // The new team may already have a flag and a leader.
+            session.players[index].isFlag = false
+            session.players[index].isTeamLeader = false
             Swift.print("✅ Player \(session.players[index].displayName) moved to \(team.rawValue)")
         }
     }
@@ -1408,42 +1311,6 @@ final class GameService: ObservableObject {
             }
             session.players[playerIndex].isTeamLeader = isTeamLeader
             Swift.print("✅ Player \(session.players[playerIndex].displayName) team leader status set to: \(isTeamLeader)")
-        }
-    }
-    
-    func placeSafeZone(team: Flag.Team, center: CLLocationCoordinate2D, radius: Double) {
-        guard let currentPlayer = currentPlayer,
-              currentPlayer.isTeamLeader,
-              currentPlayer.team == team else {
-            print("❌ Only team leader can place safe zone")
-            return
-        }
-        guard session?.gameState == .flagPlacement else {
-            print("❌ Cannot place safe zone: Game has already started")
-            return
-        }
-        guard isValidCoordinate(center) else {
-            print("❌ Invalid safe zone center coordinate")
-            return
-        }
-        guard radius >= 5.0 && radius <= 50.0 else {
-            print("❌ Safe zone radius must be between 5 and 50 meters")
-            return
-        }
-
-        let safeZone = GameSession.SafeZone(center: center, radius: radius, confirmedAt: Date())
-
-        commitLobbySessionInBackground(
-            requireHost: false,
-            requireState: .flagPlacement
-        ) { session in
-            if team == .teamA {
-                session.teamASafeZone = safeZone
-                Swift.print("✅ Team A safe zone confirmed (IMMUTABLE) at \(center.latitude), \(center.longitude) with radius \(radius)m")
-            } else {
-                session.teamBSafeZone = safeZone
-                Swift.print("✅ Team B safe zone confirmed (IMMUTABLE) at \(center.latitude), \(center.longitude) with radius \(radius)m")
-            }
         }
     }
     
@@ -1682,21 +1549,14 @@ final class GameService: ObservableObject {
         stats.gameEndTime = Date()
 
         if session.gameType == .captureTheFlag {
-            if let team = winningTeam {
+            // Only the host decides a win. Everyone else reads it from the session.
+            if isCurrentPlayerSessionHost() {
+                session.winningTeam = winningTeam
+            } else {
+                winningTeam = session.winningTeam
+            }
+            if let team = session.winningTeam {
                 stats.winner = team == .teamA ? .teamA : .teamB
-            } else if let bubble = session.bubble {
-                if bubble.duration.isFinite {
-                    let elapsed = Date().timeIntervalSince(bubble.startTime)
-                    if elapsed >= bubble.duration {
-                        if session.teamAScore > session.teamBScore {
-                            stats.winner = .teamA
-                        } else if session.teamBScore > session.teamAScore {
-                            stats.winner = .teamB
-                        } else {
-                            stats.winner = .timeUp
-                        }
-                    }
-                }
             }
         } else if session.gameType == .zombieTag {
             // Infected humans become zombies, so an all-zombie roster means
@@ -1946,7 +1806,10 @@ final class GameService: ObservableObject {
         
         // Reset all players to alive and lobby roles (hunters reassigned on next beginGame)
         for i in 0..<session.players.count {
-            session.players[i].role = .hider
+            // CTF keeps its teams, flags and leaders for the next round.
+            if session.gameType != .captureTheFlag {
+                session.players[i].role = .hider
+            }
             session.players[i].isAlive = true
         }
         
@@ -1977,6 +1840,7 @@ final class GameService: ObservableObject {
         // Reset CTF-specific state
         if session.gameType == .captureTheFlag {
             session.flagCarriers = [:]
+            session.winningTeam = nil
             session.teamAFlagPlaced = false
             session.teamBFlagPlaced = false
             session.teamASafeZone = nil
@@ -2128,9 +1992,9 @@ final class GameService: ObservableObject {
             startSessionListener(updatedSession.id)
             
             // If game is active, restart services
-            if updatedSession.gameState == .active {
+            if tracksPresence(updatedSession) {
                 locationService.start()
-                if let playerId = currentPlayer?.id, let playerName = currentPlayer?.displayName {
+                if updatedSession.gameType != .captureTheFlag, let playerId = currentPlayer?.id, let playerName = currentPlayer?.displayName {
                     bluetoothTagService.start(playerId: playerId, playerName: playerName)
                 }
                 startUpdateTimer()
@@ -2244,9 +2108,11 @@ final class GameService: ObservableObject {
             startSessionListener(updatedSession.id)
             
             // If game is already active, start BLE immediately
-            if updatedSession.gameState == .active {
-                print("🎮 Joined active game - starting BLE immediately")
-                bluetoothTagService.start(playerId: committedPlayer.id, playerName: committedPlayer.displayName)
+            if tracksPresence(updatedSession) {
+                if updatedSession.gameType != .captureTheFlag {
+                    print("🎮 Joined active game - starting BLE immediately")
+                    bluetoothTagService.start(playerId: committedPlayer.id, playerName: committedPlayer.displayName)
+                }
                 startUpdateTimer()
             }
             
@@ -2326,15 +2192,6 @@ final class GameService: ObservableObject {
               var session = session,
               player.isAlive else { return }
         
-        // CTF: Only flag players should track location
-        if session.gameType == .captureTheFlag {
-            guard player.isFlag else {
-                // Non-flag players don't track location in CTF
-                print("📍 CTF: Skipping location update for non-flag player \(player.displayName)")
-                return
-            }
-        }
-        
         // Always update local player location immediately
         player.latitude = coordinate.latitude
         player.longitude = coordinate.longitude
@@ -2343,16 +2200,6 @@ final class GameService: ObservableObject {
         // Update in session
         if let index = session.players.firstIndex(where: { $0.id == player.id }) {
             session.players[index] = player
-        }
-        
-        // Update flag location if player is carrying a flag (CTF)
-        if session.gameType == .captureTheFlag {
-            for flagIndex in 0..<session.flags.count {
-                if session.flags[flagIndex].carrierId == player.id {
-                    session.flags[flagIndex].latitude = player.latitude
-                    session.flags[flagIndex].longitude = player.longitude
-                }
-            }
         }
         
         currentPlayer = player
@@ -2405,19 +2252,11 @@ final class GameService: ObservableObject {
         
         Task {
             do {
-                if session.gameType == .manhunt || session.gameType == .zombieTag {
-                    try await firestoreService.commitPlayerPresence(
-                        sessionId: session.id,
-                        player: player,
-                        includeCoordinates: true
-                    )
-                } else {
-                    try await firestoreService.updatePlayerLocation(
-                        sessionId: session.id,
-                        player: player,
-                        flags: session.gameType == .captureTheFlag ? session.flags : nil
-                    )
-                }
+                try await firestoreService.commitPlayerPresence(
+                    sessionId: session.id,
+                    player: player,
+                    includeCoordinates: true
+                )
                 // Clear network error on successful sync
                 if networkError != nil {
                     networkError = nil
@@ -2452,82 +2291,6 @@ final class GameService: ObservableObject {
         
         syncLocationToFirestore(updatedSession)
         pendingLocationUpdate = nil
-    }
-    
-    // Handle flag player leaving (CTF-specific cleanup)
-    private func handleFlagPlayerLeaving(leavingPlayerId: String, session: inout GameSession) {
-        guard let leavingPlayer = session.players.first(where: { $0.id == leavingPlayerId }),
-              leavingPlayer.isFlag else {
-            return // Not a flag player, no special handling needed
-        }
-        
-        print("🚩 Flag player \(leavingPlayer.displayName) is leaving - cleaning up flag state")
-        
-        // If flag is captured, drop it at flag player's last known location
-        if session.flagCarriers[leavingPlayerId] != nil {
-            print("🚩 Dropping captured flag at flag player's last location")
-            session.flagCarriers.removeValue(forKey: leavingPlayerId)
-        }
-        
-        // If in flag placement phase, reset placement status
-        if session.gameState == .flagPlacement {
-            if leavingPlayer.team == .teamA {
-                session.teamAFlagPlaced = false
-                print("🚩 Team A flag placement reset")
-            } else if leavingPlayer.team == .teamB {
-                session.teamBFlagPlaced = false
-                print("🚩 Team B flag placement reset")
-            }
-        }
-    }
-    
-    // Handle team leader disconnection during safe zone placement
-    private func handleTeamLeaderDisconnection(disconnectedPlayerId: String, session: inout GameSession) {
-        guard let disconnectedPlayer = session.players.first(where: { $0.id == disconnectedPlayerId }),
-              disconnectedPlayer.isTeamLeader,
-              session.gameState == .flagPlacement else {
-            return // Not a team leader or not in flag placement phase
-        }
-        
-        let team = disconnectedPlayer.team
-        let teamName = team == .teamA ? "Team A" : "Team B"
-        print("⚠️ \(teamName) leader \(disconnectedPlayer.displayName) disconnected during safe zone placement")
-        
-        // Check if safe zone was already placed
-        let safeZonePlaced = (team == .teamA && session.teamASafeZone != nil) ||
-                            (team == .teamB && session.teamBSafeZone != nil)
-        
-        if safeZonePlaced {
-            print("✅ \(teamName) safe zone already placed - no action needed")
-            return
-        }
-        
-        // FALLBACK: Auto-assign new team leader if possible
-        // Find another player on the same team who can become leader
-        let teamPlayers = session.players.filter { $0.team == team && $0.id != disconnectedPlayerId && $0.isAlive }
-        
-        if let newLeader = teamPlayers.first {
-            // Auto-assign new leader
-            if let index = session.players.firstIndex(where: { $0.id == newLeader.id }) {
-                session.players[index].isTeamLeader = true
-                print("✅ Auto-assigned \(newLeader.displayName) as new \(teamName) leader")
-            }
-        } else {
-            // No other players on team - safe zone placement will be blocked until leader reconnects
-            print("⚠️ No other players on \(teamName) - safe zone placement blocked until leader reconnects")
-        }
-        
-        // If flag player is also the leader and flag is placed, use flag location as fallback
-        if disconnectedPlayer.isFlag {
-            let flagPlaced = (team == .teamA && session.teamAFlagPlaced) ||
-                            (team == .teamB && session.teamBFlagPlaced)
-            
-            if flagPlaced, let _ = disconnectedPlayer.coordinate as CLLocationCoordinate2D? {
-                // Auto-place safe zone at flag location with default radius after 30 second timeout
-                print("⏳ Will auto-place \(teamName) safe zone at flag location if leader doesn't return in 30s")
-                // This will be handled by a timer in the UI
-            }
-        }
     }
     
     // MARK: - Host Handover
@@ -2594,7 +2357,6 @@ final class GameService: ObservableObject {
     // Check for players who lost location (disconnected for > 30 seconds)
     // Also handles reconnection and host handover
     private func checkForDisconnectedPlayers(session: GameSession) {
-        var session = session
         let now = Date()
         
         // TEST MODE: Skip disconnect checking if fake players are present
@@ -2605,16 +2367,10 @@ final class GameService: ObservableObject {
             return
         }
         
-        // CONNECTIVITY GRACE PERIOD:
-        // - disconnectTimeout (30s): Player marked as disconnected, but still visible
-        // - reconnectionWindow (120s): Player can reconnect without being eliminated
-        // - After reconnectionWindow: Player is eliminated (if hider/human)
-        let disconnectTimeout: TimeInterval = 30.0 // 30 seconds - mark as disconnected
-        let reconnectionWindow: TimeInterval = 120.0 // 2 minutes to reconnect - grace period
-        var sessionNeedsUpdate = false
+        let disconnectTimeout: TimeInterval = 30.0 // Show a player as disconnected
         
-        // CTF: Track flag phone disconnect status
-        if session.gameType == .captureTheFlag {
+        // CTF: Track flag phone disconnect status. Check-ins begin during setup.
+        if session.gameType == .captureTheFlag, session.gameState == .active {
             var updatedDisconnectStatus: [Flag.Team: Bool] = [:]
             
             // Check Team A flag phone
@@ -2651,62 +2407,9 @@ final class GameService: ObservableObject {
             flagPhoneDisconnected = updatedDisconnectStatus
         }
         
-        for player in session.players where player.isAlive {
-            let timeSinceUpdate = now.timeIntervalSince(player.lastUpdated)
-
-            // Check if player is disconnected
-            if timeSinceUpdate > disconnectTimeout {
-                print("⚠️ Player \(player.displayName) disconnected (no location update for \(Int(timeSinceUpdate))s)")
-
-                // Handle flag player leaving (CTF-specific)
-                if session.gameType == .captureTheFlag {
-                    handleFlagPlayerLeaving(leavingPlayerId: player.id, session: &session)
-
-                    // Also check if this is a team leader
-                    if player.isTeamLeader {
-                        handleTeamLeaderDisconnection(disconnectedPlayerId: player.id, session: &session)
-                    }
-
-                    sessionNeedsUpdate = true
-                }
-
-                // Manhunt/Zombie Tag: never auto-eliminate hiders or humans
-                // based on stale `lastUpdated`. Hiding still is normal play,
-                // and the new active-game heartbeat handles real presence.
-                // Disconnect remains a UI signal only.
-                if session.gameType == .manhunt || session.gameType == .zombieTag {
-                    continue
-                }
-
-                // If disconnected for too long (beyond reconnection window), eliminate.
-                // CTF-only at this point: hider/human roles do not exist in CTF, so
-                // this branch is effectively dormant. Kept as defense-in-depth in case
-                // additional game types are added later.
-                if timeSinceUpdate > reconnectionWindow {
-                    if player.role == .hider || player.role == .human {
-                        eliminatePlayer(player.id)
-                    }
-                } else {
-                    // Still within reconnection window - mark as disconnected but don't eliminate yet
-                    print("⏳ Player \(player.displayName) still in reconnection window (\(Int(reconnectionWindow - timeSinceUpdate))s remaining)")
-                }
-            }
-        }
-        
+        // Nobody is eliminated for going quiet, and a captured flag stays
+        // captured: a dropped phone is still wherever its player is.
         claimHostIfNeeded(session: session, now: now)
-
-        // Update session if a flag player left
-        if sessionNeedsUpdate {
-            self.session = session
-            Task {
-                do {
-                    try await firestoreService.updateSession(session)
-                    print("✅ Session updated after flag player cleanup")
-                } catch {
-                    print("❌ Error updating session after flag player cleanup: \(error)")
-                }
-            }
-        }
     }
     
     // MARK: - Game Rules
@@ -3003,187 +2706,93 @@ final class GameService: ObservableObject {
     
     // MARK: - Capture The Flag Functions
     
-    // Get flag player for a team
-    private func getFlagPlayer(for team: Flag.Team, in session: GameSession) -> Player? {
-        return session.players.first { $0.team == team && $0.isFlag }
+    /// Where this phone is now. Fresher than the roster, which updates every few seconds.
+    private var liveCoordinate: CLLocationCoordinate2D? {
+        locationService.coordinate ?? currentPlayer?.coordinate
     }
-    
-    // Check if flag player can be captured
-    private func canCaptureFlagPlayer(_ flagPlayer: Player, by player: Player, in session: GameSession) -> Bool {
-        // Flag player must be at base (not captured)
-        guard session.flagCarriers[flagPlayer.id] == nil else { return false }
-        // Player must be on opposite team
-        guard player.team != flagPlayer.team else { return false }
-        // Player must be alive
-        guard player.isAlive else { return false }
-        // Flag player must be alive
-        guard flagPlayer.isAlive else { return false }
-        
-        // Check if flag is within its team's safe zone (cannot be captured in safe zone)
-        let flagLocation = flagPlayer.location
-        let flagTeamSafeZone = flagPlayer.team == .teamA ? session.teamASafeZone : session.teamBSafeZone
-        
-        if let safeZone = flagTeamSafeZone {
-            let safeZoneLocation = CLLocation(latitude: safeZone.center.latitude, longitude: safeZone.center.longitude)
-            let distance = flagLocation.distance(from: safeZoneLocation)
-            
-            // If flag is within its team's safe zone, it cannot be captured
-            if distance.isFinite && distance >= 0 && distance <= safeZone.radius {
-                return false
+
+    private func isNear(_ flag: Player, in session: GameSession) -> Bool {
+        guard let here = liveCoordinate else { return false }
+        return CTFRules.distance(here, flag.coordinate) <= session.catchDistance
+    }
+
+    /// Makes a move on this phone right away, then on the server. Returns the
+    /// reason it isn't allowed, or `nil` if it went through or already happened.
+    private func makeCTFMove(_ event: CTFRules.Event, onApplied: (GameSession) -> Void = { _ in }) -> String? {
+        guard var updated = session, let callerId = currentPlayer?.id else {
+            return CTFRules.RuleError.wrongState.localizedDescription
+        }
+
+        do {
+            guard try CTFRules.apply(event, callerId: callerId, to: &updated) else { return nil }
+        } catch {
+            print("❌ CTF move not allowed: \(error.localizedDescription)")
+            return error.localizedDescription
+        }
+
+        session = updated
+        gameState = updated.gameState
+        currentPlayer = updated.players.first { $0.id == callerId }
+        onApplied(updated)
+
+        guard !isRunningUnitTests else { return nil }
+
+        let sessionId = updated.id
+        Task { @MainActor in
+            do {
+                try await firestoreService.commitCTFEvent(event, sessionId: sessionId, callerPlayerId: callerId)
+            } catch {
+                print("❌ Error syncing CTF move: \(error.localizedDescription)")
+                await undoFailedCTFMove(sessionId: sessionId)
+                networkError = (error as? CTFRules.RuleError)?.localizedDescription
+                    ?? "That didn't go through. Check your connection and try again."
             }
         }
-        
-        return true
+        return nil
     }
-    
-    // Check if flag player can be returned
-    private func canReturnFlagPlayer(_ flagPlayer: Player, by player: Player, in session: GameSession) -> Bool {
-        // Flag player must be captured
-        guard session.flagCarriers[flagPlayer.id] != nil else { return false }
-        // Player must be on the flag's team
-        guard player.team == flagPlayer.team else { return false }
-        // Player must be alive
-        guard player.isAlive else { return false }
-        
-        // Check if player is within their team's safe zone
-        let playerLocation = player.location
-        let teamSafeZone = player.team == .teamA ? session.teamASafeZone : session.teamBSafeZone
-        
-        if let safeZone = teamSafeZone {
-            let safeZoneLocation = CLLocation(latitude: safeZone.center.latitude, longitude: safeZone.center.longitude)
-            let distance = playerLocation.distance(from: safeZoneLocation)
-            
-            // Player must be within safe zone radius to return flag
-            guard distance.isFinite && distance >= 0 && distance <= safeZone.radius else {
-                return false
-            }
-        } else {
-            // No safe zone set - flag returns are not allowed
-            return false
+
+    /// Go back to the server's copy after a move it didn't accept.
+    private func undoFailedCTFMove(sessionId: String) async {
+        guard let latest = try? await firestoreService.fetchSession(sessionId: sessionId),
+              session?.id == sessionId else { return }
+        session = latest
+        gameState = latest.gameState
+        if let playerId = currentPlayer?.id,
+           let player = latest.players.first(where: { $0.id == playerId }) {
+            currentPlayer = player
         }
-        
-        return true
     }
-    
-    // Check if flag player can be scored (at enemy base)
-    private func canScoreFlagPlayer(_ flagPlayer: Player, by player: Player, enemyBase: CLLocationCoordinate2D, captureDistance: Double, in session: GameSession) -> Bool {
-        // Validate base coordinates
-        guard isValidCoordinate(enemyBase) else {
-            print("⚠️ Cannot score: Invalid base coordinates")
-            return false
+
+    // MARK: CTF setup
+
+    /// Place this flag player's flag where they stand. Returns a message when it can't be placed.
+    func placeFlag() -> String? {
+        guard let here = liveCoordinate, isValidCoordinate(here) else {
+            return "Waiting for your location. Try again in a moment."
         }
-        
-        // Flag player must be captured by this player
-        guard session.flagCarriers[flagPlayer.id] == player.id else { return false }
-        
-        // Flag carrier cannot score while in a safe zone - must leave safe zone to score
-        if isPlayerInSafeZone(player, in: session) {
-            print("🛡️ Cannot score: Flag carrier is in a safe zone - must leave to score!")
-            return false
-        }
-        
-        // Flag player must be at enemy base
-        let flagLocation = flagPlayer.location
-        let baseLocation = CLLocation(latitude: enemyBase.latitude, longitude: enemyBase.longitude)
-        let distance = flagLocation.distance(from: baseLocation)
-        
-        // Validate distance is finite and within range
-        guard distance.isFinite && distance >= 0 && distance <= captureDistance else {
-            return false
-        }
-        
-        return true
+        return makeCTFMove(.placeFlag(here))
     }
-    
-    // Check for flag capture, return, and score interactions
+
+    /// Set the safe zone for this player's team. Returns a message when it can't be placed.
+    func placeSafeZone(center: CLLocationCoordinate2D, radius: Double) -> String? {
+        guard isValidCoordinate(center) else { return "Waiting for your flag's location. Try again in a moment." }
+        guard radius >= 5.0 && radius <= 50.0 else { return "Safe zones must be 5 to 50 m wide." }
+        return makeCTFMove(.placeSafeZone(GameSession.SafeZone(center: center, radius: radius)))
+    }
+
+    /// Start the match once the countdown ends. Every phone calls this and the
+    /// first one through starts it, so no single phone can hold up the game.
+    func startCTFMatch() -> String? {
+        makeCTFMove(.start(Date())) { _ in ctfMatchStarted() }
+    }
+
+    private func ctfMatchStarted() {
+        gameStats = GameStats(gameStartTime: Date())
+        startUpdateTimer()
+    }
+
     private func checkCTFFlagInteractions(session: GameSession) {
-        guard let currentPlayer = currentPlayer,
-              currentPlayer.isAlive,
-              let playerTeam = currentPlayer.team else { return }
-        
-        // Check flag motion for alerts (CTF only)
         checkFlagMotionAlerts(session: session)
-        
-        let playerLocation = currentPlayer.location
-        
-        // Check player flags (new system)
-        if let teamAFlag = getFlagPlayer(for: .teamA, in: session) {
-            let distance = playerLocation.distance(from: teamAFlag.location)
-            
-            if distance.isFinite && distance >= 0 && distance <= session.catchDistance {
-                // Check if player can capture flag
-                if canCaptureFlagPlayer(teamAFlag, by: currentPlayer, in: session) {
-                    print("🚩 Player \(currentPlayer.displayName) can capture Team A flag")
-                }
-                
-                // Check if player can return their team's flag
-                if canReturnFlagPlayer(teamAFlag, by: currentPlayer, in: session) {
-                    print("🚩 Player \(currentPlayer.displayName) can return Team A flag")
-                }
-                
-                // Check if player can score (return enemy flag to base)
-                if let enemyBase = (playerTeam == .teamA ? session.teamBBase : session.teamABase) {
-                    if canScoreFlagPlayer(teamAFlag, by: currentPlayer, enemyBase: enemyBase, captureDistance: session.catchDistance, in: session) {
-                        // Score automatically when close enough
-                        scorePlayerFlag(flagPlayerId: teamAFlag.id)
-                    }
-                }
-            }
-        }
-        
-        if let teamBFlag = getFlagPlayer(for: .teamB, in: session) {
-            let distance = playerLocation.distance(from: teamBFlag.location)
-            
-            if distance.isFinite && distance >= 0 && distance <= session.catchDistance {
-                // Check if player can capture flag
-                if canCaptureFlagPlayer(teamBFlag, by: currentPlayer, in: session) {
-                    print("🚩 Player \(currentPlayer.displayName) can capture Team B flag")
-                }
-                
-                // Check if player can return their team's flag
-                if canReturnFlagPlayer(teamBFlag, by: currentPlayer, in: session) {
-                    print("🚩 Player \(currentPlayer.displayName) can return Team B flag")
-                }
-                
-                // Check if player can score (return enemy flag to base)
-                if let enemyBase = (playerTeam == .teamA ? session.teamBBase : session.teamABase) {
-                    if canScoreFlagPlayer(teamBFlag, by: currentPlayer, enemyBase: enemyBase, captureDistance: session.catchDistance, in: session) {
-                        // Score automatically when close enough
-                        scorePlayerFlag(flagPlayerId: teamBFlag.id)
-                    }
-                }
-            }
-        }
-        
-        // Legacy: Check virtual flags (for backward compatibility)
-        for flag in session.flags {
-            let flagLocation = flag.location
-            let distance = playerLocation.distance(from: flagLocation)
-            
-            guard distance.isFinite && distance >= 0,
-                  distance <= session.catchDistance else { continue }
-            
-            // Check if player can capture flag
-            if flag.canBeCaptured(by: currentPlayer) {
-                // Show UI indicator that flag can be captured
-                // Actual capture requires button press (will be handled in UI)
-                print("🚩 Player \(currentPlayer.displayName) can capture \(flag.team.rawValue) flag")
-            }
-            
-            // Check if player can return their team's flag
-            if flag.canBeReturned(by: currentPlayer) {
-                // Show UI indicator that flag can be returned
-                print("🚩 Player \(currentPlayer.displayName) can return \(flag.team.rawValue) flag")
-            }
-            
-            // Check if player can score (return enemy flag to base)
-            if let enemyBase = (playerTeam == .teamA ? session.teamBBase : session.teamABase) {
-                if flag.canBeScored(by: currentPlayer, enemyBase: enemyBase, captureDistance: session.catchDistance) {
-                    // Score the flag!
-                    scoreFlag(flagId: flag.id)
-                }
-            }
-        }
     }
     
     // MARK: - CTF Motion Detection Alerts
@@ -3264,355 +2873,105 @@ final class GameService: ObservableObject {
         print("📱 \(message)")
     }
     
-    // Capture a player flag (new system)
-    // FLAG STATE PRIORITY: Manual input (this function) > BLE > Motion (prompt only)
+    // MARK: CTF moves
+
+    /// Take the other team's flag.
     func capturePlayerFlag(flagPlayerId: String) {
-        guard var session = session,
-              let currentPlayer = currentPlayer,
-              let _ = currentPlayer.team,
-              let flagPlayer = session.players.first(where: { $0.id == flagPlayerId && $0.isFlag }),
-              canCaptureFlagPlayer(flagPlayer, by: currentPlayer, in: session) else {
-            print("❌ Cannot capture player flag")
+        guard let session,
+              let flag = session.players.first(where: { $0.id == flagPlayerId }),
+              isNear(flag, in: session) else {
+            announcementManager.post("Get closer to the flag.", type: .flagEvent)
             return
         }
-        
-        // STATE AUTHORITY: Manual input always wins - override any conflicting states
-        // Check if flag is already captured (could be from BLE or motion detection)
-        if let existingCarrierId = session.flagCarriers[flagPlayerId],
-           existingCarrierId != currentPlayer.id {
-            print("⚠️ Flag already captured by \(existingCarrierId) - manual override to \(currentPlayer.id)")
-            // Manual input takes priority - override existing state
-        }
-        
-        // Set carrier (manual input has highest authority)
-        session.flagCarriers[flagPlayerId] = currentPlayer.id
-        
-        // Haptic feedback
-        HapticFeedbackManager.shared.playerCaught()
-        
-        // Visual feedback
-        catchAnimationTrigger = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            self?.catchAnimationTrigger = false
-        }
-        
-        let isYourFlag = flagPlayer.team == currentPlayer.team
-        notificationService.notifyFlagCaptured(
-            team: flagPlayer.team ?? .teamA,
-            capturedBy: currentPlayer.displayName,
-            isYourFlag: isYourFlag
-        )
-        
-        lastCatchMessage = "🚩 Captured \(flagPlayer.team?.rawValue ?? "enemy") flag!"
-        announcementManager.post("Captured \(flagPlayer.team?.rawValue ?? "enemy") flag!", type: .flagEvent)
-        
-        self.session = session
-        
-        // Sync to Firestore
-        Task {
-            do {
-                try await firestoreService.updateSession(session)
-            } catch {
-                print("❌ Error syncing player flag capture: \(error)")
+
+        showCTFProblem(makeCTFMove(.capture(flagId: flagPlayerId)) { _ in
+            HapticFeedbackManager.shared.playerCaught()
+            catchAnimationTrigger = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.catchAnimationTrigger = false
             }
-        }
+            let message = "You have the \(flag.team?.rawValue ?? "enemy") flag! Bring it to your safe zone."
+            lastCatchMessage = message
+            announcementManager.post(message, type: .flagEvent)
+        })
     }
-    
-    // Return a player flag to base (new system)
-    // Take possession of a flag after tagging the carrier
-    // FLAG HANDOFF: Handles physical flag phone being passed between players
-    // BLE will re-pair automatically, but we need to update the carrier in our state
+
+    /// Take your own flag back from the player who captured it.
     func takePossessionOfFlag(flagPlayerId: String) {
-        guard var session = session,
-              let currentPlayer = currentPlayer,
-              let flagPlayer = session.players.first(where: { $0.id == flagPlayerId && $0.isFlag }),
-              let flagTeam = flagPlayer.team,
-              let playerTeam = currentPlayer.team else {
-            print("❌ Cannot take possession of flag")
+        guard let session,
+              let flag = session.players.first(where: { $0.id == flagPlayerId }),
+              isNear(flag, in: session) else {
+            announcementManager.post("Get closer to the flag.", type: .flagEvent)
             return
         }
-        
-        // Defender must be on the flag's team (defending their own flag)
-        guard playerTeam == flagTeam else {
-            print("❌ Only defenders (flag's team) can take possession")
-            return
-        }
-        
-        // Flag must be captured by enemy team
-        guard let enemyCarrierId = session.flagCarriers[flagPlayerId],
-              let enemyCarrier = session.players.first(where: { $0.id == enemyCarrierId }),
-              enemyCarrier.team != flagTeam else {
-            print("❌ Flag is not captured by enemy team")
-            return
-        }
-        
-        // FLAG HANDOFF: Transfer flag possession to defender
-        // When a flag phone is physically passed between players:
-        // - BLE will automatically re-pair with the new carrier's phone
-        // - This function updates our state to reflect the new carrier
-        // - The flag is now "held by team" (defending team) rather than "held by player"
-        session.flagCarriers[flagPlayerId] = currentPlayer.id
-        
-        // Haptic feedback
-        HapticFeedbackManager.shared.playerCaught()
-        
-        lastCatchMessage = "🚩 Took possession of \(flagTeam.rawValue) flag! Return it to base."
-        announcementManager.post("Took possession of \(flagTeam.rawValue) flag! Return to base.", type: .flagEvent)
-        
-        self.session = session
-        
-        // Sync to Firestore
-        Task {
-            do {
-                try await firestoreService.updateSession(session)
-            } catch {
-                print("❌ Error syncing flag possession: \(error)")
-            }
-        }
+
+        showCTFProblem(makeCTFMove(.recover(flagId: flagPlayerId)) { _ in
+            HapticFeedbackManager.shared.playerCaught()
+            let message = "You got your flag back! Return it to your safe zone."
+            lastCatchMessage = message
+            announcementManager.post(message, type: .flagEvent)
+        })
     }
-    
+
+    /// Let go of a flag: return your own at your safe zone, undo a capture, or
+    /// report your own return from the flag phone.
     func returnPlayerFlag(flagPlayerId: String) {
-        guard var session = session,
-              let currentPlayer = currentPlayer,
-              let flagPlayer = session.players.first(where: { $0.id == flagPlayerId && $0.isFlag }),
-              let flagTeam = flagPlayer.team,
-              canReturnFlagPlayer(flagPlayer, by: currentPlayer, in: session) else {
-            print("❌ Cannot return player flag")
-            return
-        }
-        
-        // Remove carrier (flag returns to base)
-        session.flagCarriers[flagPlayerId] = nil
-        
-        // Reset flag player location to their base
-        let baseLocation = flagTeam == .teamA ? session.teamABase : session.teamBBase
-        if let base = baseLocation,
-           let flagPlayerIndex = session.players.firstIndex(where: { $0.id == flagPlayerId }) {
-            session.players[flagPlayerIndex].latitude = base.latitude
-            session.players[flagPlayerIndex].longitude = base.longitude
-            session.players[flagPlayerIndex].lastUpdated = Date()
-            print("🚩 Flag player \(flagPlayer.displayName) returned to base at \(base.latitude), \(base.longitude)")
-        }
-        
-        // Haptic feedback
-        HapticFeedbackManager.shared.tagConfirmed()
-        
-        lastCatchMessage = "🚩 Returned \(flagTeam.rawValue) flag to base!"
-        announcementManager.post("Returned \(flagTeam.rawValue) flag to base!", type: .flagEvent)
-        
-        self.session = session
-        
-        let isYourFlag = flagTeam == currentPlayer.team
-        notificationService.notifyFlagReturned(
-            team: flagTeam,
-            returnedBy: currentPlayer.displayName,
-            isYourFlag: isYourFlag
-        )
-        
-        // Sync to Firestore
-        Task {
-            do {
-                try await firestoreService.updateSession(session)
-            } catch {
-                print("❌ Error syncing player flag return: \(error)")
+        guard let session, let currentPlayer,
+              let flag = session.players.first(where: { $0.id == flagPlayerId }),
+              let team = flag.team else { return }
+
+        let isReturning = currentPlayer.team == team && currentPlayer.id != flagPlayerId
+        if isReturning {
+            guard let here = liveCoordinate, session.safeZone(for: team)?.contains(here) == true else {
+                announcementManager.post("Bring your flag to your safe zone first.", type: .flagEvent)
+                return
             }
         }
+
+        showCTFProblem(makeCTFMove(.release(flagId: flagPlayerId)) { _ in
+            HapticFeedbackManager.shared.tagConfirmed()
+            let message = isReturning ? "Returned your flag!" : "The \(team.rawValue) flag is free."
+            lastCatchMessage = message
+            announcementManager.post(message, type: .flagEvent)
+        })
     }
-    
-    // Bring enemy flag to base (new system)
-    // Note: Base = Team's half of the circle, Safe Zone = Circle at back of that half
-    // This doesn't score points - it just brings the flag to base (team's half)
-    // Win condition is checked separately: enemy flag at base AND own flag in safe zone
-    func scorePlayerFlag(flagPlayerId: String) {
-        guard var session = session,
-              let currentPlayer = currentPlayer,
-              let playerTeam = currentPlayer.team,
-              let flagPlayer = session.players.first(where: { $0.id == flagPlayerId && $0.isFlag }),
-              let flagTeam = flagPlayer.team else {
-            return
-        }
-        
-        // Verify this is an enemy flag
-        guard flagTeam != playerTeam else { return }
-        
-        // Verify flag is captured by this player
-        guard session.flagCarriers[flagPlayerId] == currentPlayer.id else { return }
-        
-        // Remove carrier - flag is now at base (not captured)
-        // Flag doesn't reset - it stays at base location
-        session.flagCarriers[flagPlayerId] = nil
-        
-        // Haptic feedback
-        HapticFeedbackManager.shared.playerCaught()
-        
-        // Visual feedback
-        catchAnimationTrigger = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            self?.catchAnimationTrigger = false
-        }
-        
-        lastCatchMessage = "🚩 \(playerTeam.rawValue) brought \(flagTeam.rawValue) flag to base!"
-        announcementManager.post("\(playerTeam.rawValue) brought \(flagTeam.rawValue) flag to base!", type: .flagEvent)
-        
-        self.session = session
-        
-        // Immediately check win condition after scoring
-        checkGameOver()
-        
-        // Sync to Firestore
-        Task {
-            do {
-                try await firestoreService.updateSession(session)
-            } catch {
-                print("❌ Error syncing player flag score: \(error)")
+
+    /// For the flag phone when GPS keeps the capture button from showing.
+    func reportFlagCaptured() {
+        showCTFProblem(makeCTFMove(.reportCaptured))
+    }
+
+    private func showCTFProblem(_ message: String?) {
+        guard let message else { return }
+        announcementManager.post(message, type: .flagEvent)
+    }
+
+    /// Tell this player about a flag changing hands on someone else's phone.
+    private func announceFlagChanges(from previous: [String: String], in session: GameSession) {
+        guard session.gameType == .captureTheFlag, session.gameState == .active else { return }
+
+        for flag in session.players where flag.isFlag {
+            guard let team = flag.team, previous[flag.id] != session.flagCarriers[flag.id],
+                  session.flagCarriers[flag.id] != currentPlayer?.id else { continue }
+
+            guard let carrierId = session.flagCarriers[flag.id],
+                  let carrier = session.players.first(where: { $0.id == carrierId }) else {
+                announcementManager.post("The \(team.rawValue) flag is free.", type: .flagEvent)
+                continue
             }
-        }
-    }
-    
-    // Capture a flag (legacy virtual flag system)
-    func captureFlag(flagId: String) {
-        guard var session = session,
-              let currentPlayer = currentPlayer,
-              let _ = currentPlayer.team,
-              let flagIndex = session.flags.firstIndex(where: { $0.id == flagId }),
-              session.flags[flagIndex].canBeCaptured(by: currentPlayer) else {
-            print("❌ Cannot capture flag")
-            return
-        }
-        
-        var flag = session.flags[flagIndex]
-        flag.isAtBase = false
-        flag.carrierId = currentPlayer.id
-        flag.captureTime = Date()
-        // Update flag location to player location
-        flag.latitude = currentPlayer.latitude
-        flag.longitude = currentPlayer.longitude
-        
-        session.flags[flagIndex] = flag
-        
-        // Haptic feedback
-        HapticFeedbackManager.shared.playerCaught()
-        
-        // Visual feedback
-        catchAnimationTrigger = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            self?.catchAnimationTrigger = false
-        }
-        
-        lastCatchMessage = "🚩 Captured \(flag.team.rawValue) flag!"
-        announcementManager.post("Captured \(flag.team.rawValue) flag!", type: .flagEvent)
-        
-        self.session = session
-        
-        // Sync to Firestore
-        Task {
-            do {
-                try await firestoreService.updateSession(session)
-            } catch {
-                print("❌ Error syncing flag capture: \(error)")
-            }
-        }
-    }
-    
-    // Return a flag to base
-    func returnFlag(flagId: String) {
-        guard var session = session,
-              let currentPlayer = currentPlayer,
-              let flagIndex = session.flags.firstIndex(where: { $0.id == flagId }),
-              session.flags[flagIndex].canBeReturned(by: currentPlayer) else {
-            print("❌ Cannot return flag")
-            return
-        }
-        
-        var flag = session.flags[flagIndex]
-        flag.isAtBase = true
-        flag.carrierId = nil
-        flag.captureTime = nil
-        // Reset flag to base location
-        if flag.team == .teamA, let base = session.teamABase {
-            flag.latitude = base.latitude
-            flag.longitude = base.longitude
-        } else if flag.team == .teamB, let base = session.teamBBase {
-            flag.latitude = base.latitude
-            flag.longitude = base.longitude
-        }
-        
-        session.flags[flagIndex] = flag
-        
-        // Haptic feedback
-        HapticFeedbackManager.shared.tagConfirmed()
-        
-        lastCatchMessage = "🚩 Returned \(flag.team.rawValue) flag!"
-        announcementManager.post("Returned \(flag.team.rawValue) flag!", type: .flagEvent)
-        
-        self.session = session
-        
-        // Sync to Firestore
-        Task {
-            do {
-                try await firestoreService.updateSession(session)
-            } catch {
-                print("❌ Error syncing flag return: \(error)")
-            }
-        }
-    }
-    
-    // Score a flag (return enemy flag to your base)
-    private func scoreFlag(flagId: String) {
-        guard var session = session,
-              let currentPlayer = currentPlayer,
-              let playerTeam = currentPlayer.team,
-              let flagIndex = session.flags.firstIndex(where: { $0.id == flagId }) else {
-            return
-        }
-        
-        let flag = session.flags[flagIndex]
-        
-        // Verify this is an enemy flag
-        guard flag.team != playerTeam else { return }
-        
-        // Update score
-        if playerTeam == .teamA {
-            session.teamAScore += 1
-        } else {
-            session.teamBScore += 1
-        }
-        
-        // Reset flag to its base
-        var resetFlag = flag
-        resetFlag.isAtBase = true
-        resetFlag.carrierId = nil
-        resetFlag.captureTime = nil
-        if resetFlag.team == .teamA, let base = session.teamABase {
-            resetFlag.latitude = base.latitude
-            resetFlag.longitude = base.longitude
-        } else if resetFlag.team == .teamB, let base = session.teamBBase {
-            resetFlag.latitude = base.latitude
-            resetFlag.longitude = base.longitude
-        }
-        
-        session.flags[flagIndex] = resetFlag
-        
-        // Haptic feedback
-        HapticFeedbackManager.shared.playerCaught()
-        
-        // Visual feedback
-        catchAnimationTrigger = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            self?.catchAnimationTrigger = false
-        }
-        
-        lastCatchMessage = "🚩 \(playerTeam.rawValue) scored! (\(session.teamAScore)-\(session.teamBScore))"
-        announcementManager.post("\(playerTeam.rawValue) scored! (\(session.teamAScore)-\(session.teamBScore))", type: .flagEvent)
-        
-        self.session = session
-        
-        // Sync to Firestore
-        Task {
-            do {
-                try await firestoreService.updateSession(session)
-            } catch {
-                print("❌ Error syncing flag score: \(error)")
+
+            if carrier.team == team {
+                announcementManager.post("\(carrier.displayName) got the \(team.rawValue) flag back!", type: .flagEvent)
+            } else {
+                announcementManager.post("\(carrier.displayName) captured the \(team.rawValue) flag!", type: .flagEvent)
+                if currentPlayer?.team == team {
+                    HapticFeedbackManager.shared.playerCaught()
+                    notificationService.notifyFlagCaptured(
+                        team: team,
+                        capturedBy: carrier.displayName,
+                        isYourFlag: true
+                    )
+                }
             }
         }
     }
@@ -4053,10 +3412,7 @@ final class GameService: ObservableObject {
 
         // CTF: Players cannot be eliminated
         if session.gameType == .captureTheFlag {
-            // Handle flag player leaving
-            handleFlagPlayerLeaving(leavingPlayerId: playerId, session: &session)
-            self.session = session
-            print("⚠️ CTF: Players cannot be eliminated - only handling flag state")
+            print("⚠️ CTF: Players cannot be eliminated")
             return
         }
 
@@ -4522,6 +3878,10 @@ final class GameService: ObservableObject {
     }
 
     /// Unit-test hook for disconnect / presence policy.
+    func testing_announceFlagChanges(from previous: [String: String]) {
+        if let session { announceFlagChanges(from: previous, in: session) }
+    }
+
     func testing_checkForDisconnectedPlayers() {
         guard let session = session else { return }
         checkForDisconnectedPlayers(session: session)
@@ -4623,12 +3983,11 @@ final class GameService: ObservableObject {
             RunLoop.main.add(timer, forMode: .common)
         }
 
-        // Manhunt / Zombie Tag: keep GPS alive even when the player is
+        // Keep GPS alive even when the player is
         // standing still, and start the presence heartbeat so stationary
         // hiders stay visibly connected to other clients.
         if let session = session,
-           session.gameState == .active,
-           session.gameType == .manhunt || session.gameType == .zombieTag {
+           tracksPresence(session) {
             locationService.setGameplayKeepAlive(true)
             startPresenceHeartbeat()
             ScreenWakeLock.setEnabled(true)
@@ -4810,102 +4169,11 @@ final class GameService: ObservableObject {
                 return
             }
         } else if session.gameType == .captureTheFlag {
-            // CTF win conditions: A team wins when BOTH flags are together in that team's safe zone
-            // There are only 2 flags - not a points-based system. Flags don't reset.
-            // Game ends when both flags are in a single safe zone on either team.
-            // CTF has no time limit and no shrinking zone.
-            
-            // Get both flag players
-            let teamAFlag = session.players.first { $0.team == .teamA && $0.isFlag }
-            let teamBFlag = session.players.first { $0.team == .teamB && $0.isFlag }
-            
-            guard let flagA = teamAFlag, let flagB = teamBFlag else { return }
-            
-            let flagALocation = flagA.location
-            let flagBLocation = flagB.location
-            
-            // Check if Team A wins: Both flags are in Team A safe zone
-            var teamAWins = false
-            var teamAWinsTimestamp: Date? = nil
-            if let teamASafeZone = session.teamASafeZone {
-                let safeZoneLocation = CLLocation(latitude: teamASafeZone.center.latitude, longitude: teamASafeZone.center.longitude)
-                
-                let distanceFlagAToSafeZone = flagALocation.distance(from: safeZoneLocation)
-                let distanceFlagBToSafeZone = flagBLocation.distance(from: safeZoneLocation)
-                
-                if distanceFlagAToSafeZone.isFinite && distanceFlagBToSafeZone.isFinite &&
-                   distanceFlagAToSafeZone <= teamASafeZone.radius &&
-                   distanceFlagBToSafeZone <= teamASafeZone.radius {
-                    teamAWins = true
-                    teamAWinsTimestamp = Date() // Record when win condition was met
-                    print("🚩 Team A win condition met! Both flags are in Team A safe zone")
-                }
-            }
-            
-            // Check if Team B wins: Both flags are in Team B safe zone
-            var teamBWins = false
-            var teamBWinsTimestamp: Date? = nil
-            if let teamBSafeZone = session.teamBSafeZone {
-                let safeZoneLocation = CLLocation(latitude: teamBSafeZone.center.latitude, longitude: teamBSafeZone.center.longitude)
-                
-                let distanceFlagAToSafeZone = flagALocation.distance(from: safeZoneLocation)
-                let distanceFlagBToSafeZone = flagBLocation.distance(from: safeZoneLocation)
-                
-                if distanceFlagAToSafeZone.isFinite && distanceFlagBToSafeZone.isFinite &&
-                   distanceFlagAToSafeZone <= teamBSafeZone.radius &&
-                   distanceFlagBToSafeZone <= teamBSafeZone.radius {
-                    teamBWins = true
-                    teamBWinsTimestamp = Date() // Record when win condition was met
-                    print("🚩 Team B win condition met! Both flags are in Team B safe zone")
-                }
-            }
-            
-            // DETERMINISTIC TIEBREAKER: If both teams win simultaneously, first entry wins
-            // Use server timestamp (Firestore update time) or safe zone confirmation time as tiebreaker
-            if teamAWins && teamBWins {
-                // Compare safe zone confirmation times (earlier = more established = wins)
-                let teamASafeZoneTime = session.teamASafeZone?.confirmedAt ?? Date.distantPast
-                let teamBSafeZoneTime = session.teamBSafeZone?.confirmedAt ?? Date.distantPast
-                
-                if teamASafeZoneTime < teamBSafeZoneTime {
-                    // Team A safe zone was confirmed first - Team A wins
-                    print("🚩 TIEBREAKER: Team A wins (safe zone confirmed first)")
-                    winningTeam = .teamA
-                    signalGameOverDetected()
-                    return
-                } else if teamBSafeZoneTime < teamASafeZoneTime {
-                    // Team B safe zone was confirmed first - Team B wins
-                    print("🚩 TIEBREAKER: Team B wins (safe zone confirmed first)")
-                    winningTeam = .teamB
-                    signalGameOverDetected()
-                    return
-                } else {
-                    // Same confirmation time - use current timestamp (first to check wins)
-                    if let teamATime = teamAWinsTimestamp, let teamBTime = teamBWinsTimestamp {
-                        if teamATime <= teamBTime {
-                            print("🚩 TIEBREAKER: Team A wins (first to check win condition)")
-                            winningTeam = .teamA
-                        } else {
-                            print("🚩 TIEBREAKER: Team B wins (first to check win condition)")
-                            winningTeam = .teamB
-                        }
-                        signalGameOverDetected()
-                        return
-                    }
-                }
-            } else if teamAWins {
-                print("🚩 Team A wins! Both flags are in Team A safe zone")
-                winningTeam = .teamA
+            // A team wins when both flags are in its safe zone. No time limit.
+            if let team = CTFRules.winner(in: session) {
+                winningTeam = team
                 signalGameOverDetected()
-                return
-            } else if teamBWins {
-                print("🚩 Team B wins! Both flags are in Team B safe zone")
-                winningTeam = .teamB
-                signalGameOverDetected()
-                return
             }
-            
-            // CTF has no time limit - game continues until win condition is met
             return
         } else {
             // Manhunt win conditions
@@ -4976,14 +4244,10 @@ final class GameService: ObservableObject {
     /// still from a player who has actually disconnected.
     ///
     /// Safe to call multiple times; restarts the timer if already running.
-    /// No-op for CTF (CTF presence is tracked via flag-phone updates).
     private func startPresenceHeartbeat() {
         stopPresenceHeartbeat()
 
-        guard let session = session,
-              session.gameType == .manhunt || session.gameType == .zombieTag else {
-            return
-        }
+        guard let session, tracksPresence(session) else { return }
 
         // Skip in unit tests; timers there add noise and the heartbeat
         // requires Firestore which the unit test rig does not provide.
@@ -5002,6 +4266,13 @@ final class GameService: ObservableObject {
         RunLoop.main.add(timer, forMode: .common)
     }
 
+    /// Whether phones should be checking in. CTF starts during setup, when
+    /// leaders and flags still need to be reachable.
+    private func tracksPresence(_ session: GameSession) -> Bool {
+        session.gameState == .active
+            || (session.gameType == .captureTheFlag && session.gameState == .flagPlacement)
+    }
+
     private func stopPresenceHeartbeat() {
         presenceHeartbeatTimer?.invalidate()
         presenceHeartbeatTimer = nil
@@ -5015,8 +4286,7 @@ final class GameService: ObservableObject {
     /// member presence rule is tightened.
     private func sendPresenceHeartbeat() {
         guard let session = session,
-              session.gameState == .active,
-              session.gameType == .manhunt || session.gameType == .zombieTag,
+              tracksPresence(session),
               let player = currentPlayer,
               // A caught host still runs the match, so it keeps checking in.
               player.isAlive || session.isDeviceHost(player),
@@ -5027,10 +4297,17 @@ final class GameService: ObservableObject {
         var heartbeatPlayer = player
         heartbeatPlayer.lastUpdated = Date()
 
+        // CTF is won by position, so send the exact spot even after small moves.
+        let isCTF = session.gameType == .captureTheFlag
+        if isCTF, let here = locationService.coordinate, isValidCoordinate(here) {
+            heartbeatPlayer.latitude = here.latitude
+            heartbeatPlayer.longitude = here.longitude
+        }
+
         // Reflect the bump locally so disconnect checks on this device
         // also see fresh presence without waiting for the round trip.
         if let index = self.session?.players.firstIndex(where: { $0.id == player.id }) {
-            self.session?.players[index].lastUpdated = heartbeatPlayer.lastUpdated
+            self.session?.players[index] = heartbeatPlayer
         }
         self.currentPlayer = heartbeatPlayer
 
@@ -5038,7 +4315,8 @@ final class GameService: ObservableObject {
             do {
                 try await firestoreService.commitPlayerPresence(
                     sessionId: session.id,
-                    player: heartbeatPlayer
+                    player: heartbeatPlayer,
+                    includeCoordinates: isCTF
                 )
             } catch {
                 print("⚠️ Presence heartbeat failed: \(error.localizedDescription)")
@@ -5379,39 +4657,11 @@ final class GameService: ObservableObject {
                     }
                 }
                 
-                // Check for flag players who left (CTF-specific)
-                if session.gameType == .captureTheFlag,
-                   let previousSession = self.session {
-                    let previousPlayerIds = Set(previousSession.players.map { $0.id })
-                    let currentPlayerIds = Set(session.players.map { $0.id })
-                    let leftPlayerIds = previousPlayerIds.subtracting(currentPlayerIds)
-                    
-                    for leftPlayerId in leftPlayerIds {
-                        if let leftPlayer = previousSession.players.first(where: { $0.id == leftPlayerId }),
-                           leftPlayer.isFlag {
-                            self.handleFlagPlayerLeaving(leavingPlayerId: leftPlayerId, session: &session)
-                        }
-                    }
+                let previousCarriers = self.session?.flagCarriers ?? [:]
+                let lostFlagPlayer = self.session?.players.first { player in
+                    player.isFlag && !session.players.contains { $0.id == player.id }
                 }
-                
-                // AGGRESSIVE RESYNC: For CTF, always trust Firestore flag state (server truth)
-                // This prevents ghost flags and duplicate captures
-                if session.gameType == .captureTheFlag,
-                   let previousSession = self.session {
-                    // Reconcile flag carrier state - Firestore always wins
-                    let firestoreFlagCarriers = session.flagCarriers
-                    let localFlagCarriers = previousSession.flagCarriers
-                    
-                    // If Firestore has different flag carriers, resync immediately
-                    if firestoreFlagCarriers != localFlagCarriers {
-                        self.print("🔄 FLAG STATE RESYNC: Firestore flag carriers differ from local")
-                        self.print("   Firestore: \(firestoreFlagCarriers)")
-                        self.print("   Local: \(localFlagCarriers)")
-                        self.print("   → Using Firestore state (server truth)")
-                        // Firestore state is already in session.flagCarriers, so we use it
-                    }
-                }
-                
+
                 self.session = session
                 self.gameState = session.gameState
 
@@ -5450,6 +4700,22 @@ final class GameService: ObservableObject {
                     self.handleHostChange(from: previousHostId, in: session)
                 }
 
+                if session.gameType == .captureTheFlag {
+                    self.announceFlagChanges(from: previousCarriers, in: session)
+                    if previousGameState != session.gameState {
+                        if session.gameState == .active {
+                            self.ctfMatchStarted()
+                        } else if session.gameState == .flagPlacement {
+                            self.startUpdateTimer()
+                        }
+                    }
+                    // Without both flags nobody can win.
+                    if let lostFlagPlayer, self.tracksPresence(session) {
+                        self.announcementManager.post("\(lostFlagPlayer.displayName) left with a flag. Game over.", type: .flagEvent)
+                        self.endGame()
+                    }
+                }
+
                 // Post a skinned announcement pill (prey / other-predator)
                 // when a fresh compass pulse has landed on the document.
                 // The actor's own pulse is short-circuited inside the
@@ -5457,7 +4723,7 @@ final class GameService: ObservableObject {
                 self.handleCompassPulseAnnouncement(in: session)
 
                 // Start BLE if game just became active (for players who joined or host)
-                if previousGameState != .active && session.gameState == .active {
+                if previousGameState != .active && session.gameState == .active && session.gameType != .captureTheFlag {
                     self.print("🎮 Game became active - starting BLE for current player")
                     if let playerId = self.currentPlayer?.id, let playerName = self.currentPlayer?.displayName {
                         self.bluetoothTagService.start(playerId: playerId, playerName: playerName)
@@ -5477,7 +4743,7 @@ final class GameService: ObservableObject {
                 // UI) so all players see the end screen with consistent
                 // stats. The host already ran `finalizeLocalGameEnd`
                 // inside `endGame()`, so this is a no-op there.
-                if previousGameState == .active,
+                if previousGameState == .active || previousGameState == .flagPlacement,
                    session.gameState == .ended,
                    !self.isCurrentPlayerSessionHost() {
                     self.finalizeLocalGameEnd(session: session)
@@ -5579,7 +4845,7 @@ final class GameService: ObservableObject {
         self.remoteReadySessionId = recoveredSession.id
         startSessionListener(recoveredSession.id)
 
-        if recoveredSession.gameState == .active {
+        if tracksPresence(recoveredSession) {
             bluetoothTagService.start(playerId: localPlayer.id, playerName: localPlayer.displayName)
             startUpdateTimer()
         }

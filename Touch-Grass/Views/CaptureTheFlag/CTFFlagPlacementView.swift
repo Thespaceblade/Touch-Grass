@@ -25,7 +25,7 @@ struct CTFFlagPlacementView: View {
     @State private var safeZoneRadius: Double = 15.0 // Default ~15 meters around flag
     @State private var safeZoneCenter: CLLocationCoordinate2D? = nil
     @State private var mapType: MKMapType = .standard
-    @State private var flagPlacedButNotConfirmed: Bool = false // Track if flag is placed but safe zone not confirmed
+    @State private var setupProblem: String? = nil // Why the last flag or safe zone couldn't be placed
     @State private var countdownSeconds: Int = 60 // 1 minute countdown
     
     var body: some View {
@@ -42,7 +42,7 @@ struct CTFFlagPlacementView: View {
                 // Check if both flags are placed
                 let bothFlagsPlaced = session.teamAFlagPlaced && session.teamBFlagPlaced
                 let isFlagPlayer = currentPlayer.isFlag
-                let isTeamLeader = currentPlayer.isTeamLeader
+                let canPlaceSafeZone = CTFRules.canPlaceSafeZone(currentPlayer, in: session)
                 let playerTeam = currentPlayer.team
                 let teamSafeZone = playerTeam == .teamA ? session.teamASafeZone : session.teamBSafeZone
                 
@@ -62,24 +62,24 @@ struct CTFFlagPlacementView: View {
                     
                     // Check if this flag player has placed flag but not confirmed safe zone
                     let teamFlagPlaced = playerTeam == .teamA ? session.teamAFlagPlaced : session.teamBFlagPlaced
-                    let needsSafeZoneConfirmation = isFlagPlayer && isTeamLeader && teamFlagPlaced && teamSafeZone == nil
+                    let needsSafeZoneConfirmation = isFlagPlayer && canPlaceSafeZone && teamFlagPlaced && teamSafeZone == nil
                     
                     if needsSafeZoneConfirmation {
                         // Flag player (who is also team leader) needs to confirm safe zone
                         safeZoneConfirmationView(session: session, player: currentPlayer, team: playerTeam)
-                    } else if !bothSafeZonesPlaced && !isFlagPlayer && isTeamLeader && teamSafeZone == nil {
+                    } else if !bothSafeZonesPlaced && !isFlagPlayer && canPlaceSafeZone && teamSafeZone == nil {
                         // Team leader (non-flag) needs to place safe zone
                         safeZonePlacementView(session: session, player: currentPlayer, team: playerTeam)
                     } else if !bothSafeZonesPlaced {
                         // Waiting for safe zones to be placed
                         waitingForSafeZonesView(session: session)
                     } else {
-                        // Both flags and safe zones placed - show countdown (only on non-flag devices)
+                        // Both flags and safe zones placed. Every phone counts down, so any of them can start the match.
                     Color.clear
                         .onAppear {
                             if DebugRuntimeFlags.skipPreGameCountdown {
                                 hasStartedCountdown = true
-                                transitionFromFlagPlacementToActive()
+                                startMatch()
                             } else {
                                 startCountdown()
                             }
@@ -119,6 +119,17 @@ struct CTFFlagPlacementView: View {
                 .padding(AppSpacing.xl)
                 .cartoonCard(cornerRadius: 20)
                 .padding(.horizontal, AppSpacing.xl)
+            }
+        }
+        .overlay(alignment: .top) {
+            if let problem = setupProblem ?? gameService.networkError {
+                Text(problem)
+                    .font(.system(size: 15, weight: .black, design: .rounded))
+                    .foregroundColor(AppColors.cartoonInk)
+                    .multilineTextAlignment(.center)
+                    .padding(AppSpacing.md)
+                    .cartoonCard(cornerRadius: 14)
+                    .padding(AppSpacing.md)
             }
         }
     }
@@ -209,7 +220,7 @@ struct CTFFlagPlacementView: View {
                     .font(.system(size: 20, weight: .black, design: .rounded))
                     .foregroundColor(teamColor)
                 
-                Text("Ready to set up safe zone")
+                Text("Stay here. Safe zones come next, once both flags are down.")
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .foregroundColor(AppColors.cartoonInk.opacity(0.68))
                     .multilineTextAlignment(.center)
@@ -220,18 +231,6 @@ struct CTFFlagPlacementView: View {
             .padding(.horizontal, AppSpacing.lg)
             
             Spacer()
-            
-            // Flag Placed Button - proceeds to safe zone placement
-            Button(action: {
-                HapticFeedbackManager.shared.selection()
-                // This will trigger safe zone confirmation view
-                flagPlacedButNotConfirmed = true
-            }) {
-                Text("Flag Placed")
-            }
-            .buttonStyle(CartoonButtonStyle(accent: teamColor))
-            .padding(.horizontal, AppSpacing.xl)
-            .padding(.bottom, AppSpacing.xl)
         }
     }
     
@@ -677,124 +676,28 @@ struct CTFFlagPlacementView: View {
     // MARK: - Functions
     
     private func confirmSafeZonePlacement(aroundFlag flagLocation: CLLocationCoordinate2D?) {
-        guard let currentPlayer = gameService.currentPlayer,
-              let playerTeam = currentPlayer.team,
-              currentPlayer.isTeamLeader else {
-            print("⚠️ Cannot place safe zone: Missing requirements")
+        guard let center = flagLocation ?? locationService.coordinate else {
+            setupProblem = "Waiting for your flag's location. Try again in a moment."
             return
         }
-        
-        // Use flag location if provided, otherwise use current location
-        let safeZoneCenter: CLLocationCoordinate2D
-        if let flagLoc = flagLocation {
-            safeZoneCenter = flagLoc
-        } else if let currentLoc = locationService.coordinate {
-            safeZoneCenter = currentLoc
-        } else {
-            print("⚠️ Cannot place safe zone: No location available")
-            return
-        }
-        
-        // Validate coordinate
-        guard safeZoneCenter.latitude >= -90 && safeZoneCenter.latitude <= 90,
-              safeZoneCenter.longitude >= -180 && safeZoneCenter.longitude <= 180,
-              safeZoneCenter.latitude.isFinite && safeZoneCenter.longitude.isFinite else {
-            print("⚠️ Cannot place safe zone: Invalid coordinate values")
-            return
-        }
-        
-        // Use GameService method which includes validation
-        // Default radius is ~15 meters around the flag
-        gameService.placeSafeZone(team: playerTeam, center: safeZoneCenter, radius: safeZoneRadius)
+        setupProblem = gameService.placeSafeZone(center: center, radius: safeZoneRadius)
     }
     
     private func confirmFlagPlacement() {
-        guard var session = gameService.session,
-              let currentPlayer = gameService.currentPlayer,
-              let playerTeam = currentPlayer.team,
-              currentPlayer.isFlag else {
-            return
-        }
-        
-        // Update flag placement status
-        if playerTeam == .teamA {
-            session.teamAFlagPlaced = true
-        } else if playerTeam == .teamB {
-            session.teamBFlagPlaced = true
-        }
-        
-        // Update flag player's location to current location
-        // Validate location before updating
-        guard let currentLocation = locationService.coordinate else {
-            print("⚠️ Cannot place flag: Location not available")
-            return
-        }
-        
-        // Validate coordinate is within reasonable bounds
-        guard currentLocation.latitude >= -90 && currentLocation.latitude <= 90,
-              currentLocation.longitude >= -180 && currentLocation.longitude <= 180,
-              currentLocation.latitude.isFinite && currentLocation.longitude.isFinite else {
-            print("⚠️ Cannot place flag: Invalid coordinate values")
-            return
-        }
-        
-        // Update player location
-        if let playerIndex = session.players.firstIndex(where: { $0.id == currentPlayer.id }) {
-            session.players[playerIndex].latitude = currentLocation.latitude
-            session.players[playerIndex].longitude = currentLocation.longitude
-        }
-        
-        // CRASH FIX: Ensure state modification happens on MainActor
-        Task { @MainActor in
-            gameService.session = session
-            
-            // Sync to Firestore
-            Task {
-                do {
-                    if let session = gameService.session {
-                        try await gameService.firestore.updateSession(session)
-                    }
-                } catch {
-                    print("❌ Error syncing flag placement: \(error)")
-                }
-            }
-        }
+        setupProblem = gameService.placeFlag()
     }
     
     @MainActor
-    private func transitionFromFlagPlacementToActive() {
+    private func startMatch() {
         showGoScreen = false
         showCountdown = false
         
-        guard var session = gameService.session,
-              session.gameState == .flagPlacement else {
-            print("⚠️ Cannot start game: Session state changed during countdown")
-            return
-        }
+        // Another phone may have started it already.
+        guard gameService.session?.gameState == .flagPlacement else { return }
         
-        guard session.teamAFlagPlaced && session.teamBFlagPlaced,
-              let teamASafeZone = session.teamASafeZone,
-              let teamBSafeZone = session.teamBSafeZone,
-              teamASafeZone.confirmedAt.timeIntervalSince1970 > 0,
-              teamBSafeZone.confirmedAt.timeIntervalSince1970 > 0 else {
-            print("⚠️ Cannot start game: Flags or safe zones not fully confirmed")
+        setupProblem = gameService.startCTFMatch()
+        if setupProblem != nil {
             hasStartedCountdown = false
-            return
-        }
-        
-        session.gameState = .active
-        gameService.session = session
-        gameService.gameState = .active
-        gameService.startGameTimer()
-        
-        Task {
-            do {
-                if let session = gameService.session {
-                    try await gameService.firestore.updateSession(session)
-                }
-            } catch {
-                print("❌ Error syncing game start: \(error)")
-            }
         }
     }
     
@@ -888,7 +791,7 @@ struct CTFFlagPlacementView: View {
                         // Continue with game start after GO! screen
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                             Task { @MainActor in
-                                transitionFromFlagPlacementToActive()
+                                startMatch()
                             }
                         }
                     }
