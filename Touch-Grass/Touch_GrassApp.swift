@@ -21,6 +21,9 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         }
         #endif
         FirebaseApp.configure()
+        #if DEBUG
+        EndToEndTesting.useEmulatorsIfNeeded()
+        #endif
         AuthService.shared.start()
         return true
     }

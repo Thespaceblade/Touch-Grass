@@ -135,7 +135,11 @@ final class GameService: ObservableObject {
     // Prevent listener from overwriting our local updates
     private var isUpdatingSession: Bool = false
     private var isRunningUnitTests: Bool {
-        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil ||
+        #if DEBUG
+        // End-to-end tests run under XCTest but need the real server path.
+        if EndToEndTesting.isActive { return false }
+        #endif
+        return ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil ||
         NSClassFromString("XCTestCase") != nil ||
         NSClassFromString("XCTest.XCTestCase") != nil
     }
