@@ -149,8 +149,10 @@ final class GameViewModel: ObservableObject {
             if wasHost, let sessionId {
                 handledHostLeftSessionIds.remove(sessionId)
             }
-            presentToast("Couldn't leave the lobby. Check your connection and try again.", type: .error)
-            return false
+            gameService.abandonSessionLocally(reason: "leave-failed-local-exit")
+            selectedGameType = gameType
+            presentToast("Left this lobby locally. The online lobby was no longer reachable.", type: .warning)
+            return true
         }
 
         if wasHost {
@@ -298,6 +300,14 @@ final class GameViewModel: ObservableObject {
                 self?.handleHostLeftSessionIfNeeded(session, game: game)
             }
             .store(in: &cancellables)
+
+        game.$remoteSessionUnavailable
+            .dropFirst()
+            .sink { [weak self] unavailable in
+                guard unavailable else { return }
+                self?.handleRemoteSessionUnavailable(game: game)
+            }
+            .store(in: &cancellables)
     }
 
     private func handleHostLeftSessionIfNeeded(_ session: GameSession?, game: GameService) {
@@ -318,6 +328,22 @@ final class GameViewModel: ObservableObject {
         )
         selectedGame = nil
         game.discardEndedSessionLocally(reason: "host-left-remote")
+    }
+
+    private func handleRemoteSessionUnavailable(game: GameService) {
+        guard let staleSession = game.session else { return }
+
+        selectedGameType = staleSession.gameType
+        if selectedGame != nil {
+            sessionEndedNotice = SessionEndedNotice(
+                gameType: staleSession.gameType,
+                title: "Lobby Closed",
+                message: "This lobby is no longer available. It may have ended while you were away."
+            )
+            selectedGame = nil
+        }
+
+        game.abandonSessionLocally(reason: "remote-session-unavailable")
     }
     
     func createSession() {
@@ -594,8 +620,9 @@ final class GameViewModel: ObservableObject {
         } else {
             Task { @MainActor in
                 let expectedStates: [GameState] = [.active, .flagPlacement]
+                let maxAttempts = 450 // 45s; TestFlight/network writes can take longer than local debug.
 
-                for _ in 0..<100 {
+                for _ in 0..<maxAttempts {
                     if let error = gameService.beginGameError {
                         isBeginningGame = false
                         presentLobbyNotice(LobbyNotice(
@@ -621,9 +648,16 @@ final class GameViewModel: ObservableObject {
 
                 isBeginningGame = false
                 if !expectedStates.contains(gameService.gameState) {
-                    let error = "Game start is still pending. Check your connection and try again."
-                    presentLobbyMessage(error, title: "Can't begin game")
-                    print("❌ \(error) Current state: \(gameService.gameState)")
+                    if let error = gameService.beginGameError ?? gameService.networkError {
+                        presentLobbyMessage(error, title: "Can't begin game")
+                    } else if gameService.isBeginGameTransitionPending {
+                        let message = "Still syncing the game start. Keep this lobby open and try again if it does not move shortly."
+                        presentLobbyMessage(message, title: "Starting game")
+                    } else {
+                        let error = "Couldn't confirm the game start. Check your connection and try again."
+                        presentLobbyMessage(error, title: "Can't begin game")
+                    }
+                    print("❌ Begin game confirmation timed out. Current state: \(gameService.gameState), servicePending=\(gameService.isBeginGameTransitionPending)")
                 } else {
                     print("✅ Game started successfully - state: \(gameService.gameState)")
                 }

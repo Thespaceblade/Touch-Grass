@@ -127,6 +127,7 @@ struct ZombieTagActiveGameView: View {
                         .padding(.leading, AppSpacing.md)
                         .padding(.trailing, AppSpacing.sm)
                     }
+                    .ignoresSafeArea(edges: .top)
 
                 // Compass region (middle-right). Zombies get the new
                 // pulse ability whenever alive in an active game; humans

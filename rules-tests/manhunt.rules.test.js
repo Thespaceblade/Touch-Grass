@@ -228,3 +228,115 @@ describe("Member presence updates", () => {
     );
   });
 });
+
+describe("Host game-state transitions", () => {
+  const hostPlayer = player("host-player", "host-auth", "hider");
+  const guestPlayer = player("guest-player", "guest-auth", "hider");
+  const rosterFields = roster([hostPlayer, guestPlayer]);
+
+  async function seedSession(id, gameState, overrides = {}) {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await context.firestore().doc(`sessions/${id}`).set(
+        sessionBase({
+          id,
+          gameState,
+          ...rosterFields,
+          ...overrides,
+        })
+      );
+    });
+  }
+
+  it("allows host to begin a lobby game without changing the roster", async () => {
+    await seedSession("start-1", "lobby");
+    const db = testEnv.authenticatedContext("host-auth").firestore();
+
+    await assertSucceeds(
+      db.doc("sessions/start-1").update({
+        gameState: "active",
+        players: [
+          { ...hostPlayer, role: "hunter" },
+          { ...guestPlayer, role: "hider" },
+        ],
+        playerIds: ["host-player", "guest-player"],
+        memberAuthUids: ["host-auth", "guest-auth"],
+        playerAuthByPlayerId: {
+          "host-player": "host-auth",
+          "guest-player": "guest-auth",
+        },
+      })
+    );
+  });
+
+  it("denies stale host lobby writes after the game is active", async () => {
+    await seedSession("start-2", "active");
+    const db = testEnv.authenticatedContext("host-auth").firestore();
+
+    await assertFails(
+      db.doc("sessions/start-2").update({
+        gameState: "lobby",
+        players: [hostPlayer, guestPlayer],
+        playerIds: ["host-player", "guest-player"],
+        memberAuthUids: ["host-auth", "guest-auth"],
+        playerAuthByPlayerId: {
+          "host-player": "host-auth",
+          "guest-player": "guest-auth",
+        },
+      })
+    );
+  });
+
+  it("denies stale host lobby writes during CTF flag placement", async () => {
+    await seedSession("start-3", "flagPlacement", {
+      gameType: "captureTheFlag",
+    });
+    const db = testEnv.authenticatedContext("host-auth").firestore();
+
+    await assertFails(
+      db.doc("sessions/start-3").update({
+        gameState: "lobby",
+        players: [hostPlayer, guestPlayer],
+        playerIds: ["host-player", "guest-player"],
+        memberAuthUids: ["host-auth", "guest-auth"],
+        playerAuthByPlayerId: {
+          "host-player": "host-auth",
+          "guest-player": "guest-auth",
+        },
+      })
+    );
+  });
+
+  it("allows flag placement to move forward to active", async () => {
+    await seedSession("start-4", "flagPlacement", {
+      gameType: "captureTheFlag",
+    });
+    const db = testEnv.authenticatedContext("host-auth").firestore();
+
+    await assertSucceeds(
+      db.doc("sessions/start-4").update({
+        gameState: "active",
+      })
+    );
+  });
+
+  it("allows host to end an active game and then return to lobby", async () => {
+    await seedSession("start-5", "active");
+    const db = testEnv.authenticatedContext("host-auth").firestore();
+    const ref = db.doc("sessions/start-5");
+
+    await assertSucceeds(ref.update({ gameState: "ended" }));
+    await assertSucceeds(
+      ref.update({
+        gameState: "lobby",
+        gameNumber: 2,
+        players: [hostPlayer, guestPlayer],
+        playerIds: ["host-player", "guest-player"],
+        memberAuthUids: ["host-auth", "guest-auth"],
+        playerAuthByPlayerId: {
+          "host-player": "host-auth",
+          "guest-player": "guest-auth",
+        },
+      })
+    );
+  });
+});

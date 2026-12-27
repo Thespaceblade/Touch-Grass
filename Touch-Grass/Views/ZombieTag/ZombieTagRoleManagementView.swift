@@ -33,6 +33,15 @@ struct ZombieTagRoleManagementView: View {
                 
                 ScrollView {
                     VStack(spacing: AppSpacing.lg) {
+                        CartoonSheetActionRow(
+                            title: "Done",
+                            systemImage: "checkmark",
+                            style: .primary,
+                            accent: AppColors.zombiePrimary,
+                            action: { dismiss() }
+                        )
+                        .padding(.top, AppSpacing.sm)
+
                         CartoonConfigurationHero(
                             iconName: "figure.walk.motion",
                             title: "Manage Zombies",
@@ -40,7 +49,6 @@ struct ZombieTagRoleManagementView: View {
                             badge: "Target: \(session.hunterCount) zombie\(session.hunterCount == 1 ? "" : "s")",
                             accent: AppColors.zombiePrimary
                         )
-                        .padding(.top, AppSpacing.md)
                         
                         roleMatchupCard
                         
@@ -113,17 +121,7 @@ struct ZombieTagRoleManagementView: View {
                 .safeAreaPadding(.bottom, AppSpacing.lg)
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    CartoonSheetToolbarButton(
-                        title: "Done",
-                        systemImage: "checkmark",
-                        style: .primary,
-                        accent: AppColors.zombiePrimary,
-                        action: { dismiss() }
-                    )
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
         }
     }
     

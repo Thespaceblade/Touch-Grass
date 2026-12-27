@@ -229,6 +229,7 @@ struct ManhuntActiveGameView: View {
                         .padding(.leading, AppSpacing.md)
                         .padding(.trailing, AppSpacing.sm)
                     }
+                    .ignoresSafeArea(edges: .top)
 
                 // Bottom Section - Only functional buttons (tag, end game)
                 VStack {

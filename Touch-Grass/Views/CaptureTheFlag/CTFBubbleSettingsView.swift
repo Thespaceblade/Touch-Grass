@@ -60,8 +60,14 @@ struct CTFBubbleSettingsView: View {
                 
                 ScrollView {
                     VStack(spacing: AppSpacing.lg) {
-                        Spacer()
-                            .frame(height: AppSpacing.md)
+                        CartoonSheetActionRow(
+                            title: "Cancel",
+                            systemImage: "xmark",
+                            style: .secondary,
+                            action: { dismiss() }
+                        )
+                        .padding(.horizontal, AppSpacing.md)
+                        .padding(.top, AppSpacing.sm)
                         
                         CartoonConfigurationHero(
                             iconName: "flag.2.crossed.fill",
@@ -155,16 +161,7 @@ struct CTFBubbleSettingsView: View {
                 .safeAreaPadding(.bottom, AppSpacing.lg)
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    CartoonSheetToolbarButton(
-                        title: "Cancel",
-                        systemImage: "xmark",
-                        style: .secondary,
-                        action: { dismiss() }
-                    )
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .onAppear {
                 // Initialize bubble center to user location if not already set
                 // This ensures the center is set before the map view is created

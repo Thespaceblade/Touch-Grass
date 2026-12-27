@@ -37,9 +37,22 @@ service cloud.firestore {
     // may change roles/settings/state, but they must not add, drop, or
     // resurrect roster entries. New joins/leaves go through their own
     // transactions below.
+    function hostStateTransitionIsAllowed() {
+      let before = resource.data.gameState;
+      let after = request.resource.data.gameState;
+      return before == after
+        || (before == 'lobby' && (after == 'active' || after == 'flagPlacement'))
+        || (before == 'flagPlacement' && (after == 'active' || after == 'ended'))
+        || (before == 'active' && after == 'ended')
+        || (before == 'ended' && after == 'lobby');
+    }
+
     function hostUpdateIsAllowed() {
-      return resource.data.gameState != 'lobby'
-        || request.resource.data.playerIds == resource.data.playerIds;
+      return hostStateTransitionIsAllowed()
+        && (
+          resource.data.gameState != 'lobby'
+          || request.resource.data.playerIds == resource.data.playerIds
+        );
     }
 
     function isMember() {

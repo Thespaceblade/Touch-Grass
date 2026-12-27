@@ -137,6 +137,7 @@ struct CTFActiveGameView: View {
                         .padding(.leading, AppSpacing.md)
                         .padding(.trailing, AppSpacing.sm)
                     }
+                    .ignoresSafeArea(edges: .top)
 
                 // Bottom Section
                 VStack {
