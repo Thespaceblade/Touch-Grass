@@ -1106,6 +1106,48 @@ final class FirestoreService: ObservableObject {
         }
     }
 
+    // MARK: - Zombie Tag
+
+    /// Records an infection or a zone elimination. Sends only the roster (and
+    /// first-tagged player), because rules reject wider writes from anyone but
+    /// the host, and applies it to the server's copy so nothing newer is lost.
+    func commitZombieTagEvent(
+        _ event: ZombieTagRules.Event,
+        sessionId: String,
+        callerPlayerId: String,
+        targetPlayerId: String
+    ) async throws {
+        let sessionRef = db.collection("sessions").document(sessionId)
+
+        _ = try await db.runTransaction { [self] transaction, errorPointer -> Any? in
+            do {
+                let snapshot = try transaction.getDocument(sessionRef)
+                guard snapshot.exists, let raw = snapshot.data() else {
+                    throw ZombieTagRules.RuleError.notActive
+                }
+
+                var session = try self.dictionaryToSession(raw, id: sessionId)
+                guard try ZombieTagRules.apply(
+                    event,
+                    callerId: callerPlayerId,
+                    targetId: targetPlayerId,
+                    to: &session
+                ) else { return nil }
+
+                var updates: [String: Any] = [
+                    "players": try self.encodeToFirestoreValue(session.players)
+                ]
+                if let firstTagged = session.firstTaggedPlayerId {
+                    updates["firstTaggedPlayerId"] = firstTagged
+                }
+                transaction.updateData(updates, forDocument: sessionRef)
+            } catch {
+                errorPointer?.pointee = error as NSError
+            }
+            return nil
+        }
+    }
+
     // MARK: - Presence Heartbeat
 
     enum PlayerPresenceError: LocalizedError {

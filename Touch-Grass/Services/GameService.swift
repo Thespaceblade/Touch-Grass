@@ -1016,8 +1016,7 @@ final class GameService: ObservableObject {
 
         // Assign roles based on game type
         if session.gameType == .zombieTag {
-            // Zombie Tag: Assign one random zombie, rest are humans
-            assignZombieTagRoles(session: &session)
+            ZombieTagRules.assignStartingRoles(in: &session)
         } else if session.gameType == .captureTheFlag {
             // CTF: Assign teams and initialize flags
             assignCTFTeams(session: &session)
@@ -1147,25 +1146,6 @@ final class GameService: ObservableObject {
     }
     
     // MARK: - Role Assignment
-    
-    // Assign roles for Zombie Tag (one zombie, rest humans)
-    private func assignZombieTagRoles(session: inout GameSession) {
-        guard session.players.count > 0 else { return }
-        
-        // Reset all players to humans and alive
-        for i in 0..<session.players.count {
-            session.players[i].role = .human
-            session.players[i].isAlive = true
-        }
-        
-        // Randomly select one zombie
-        let shuffled = session.players.shuffled()
-        guard let firstPlayer = shuffled.first else { return } // Safety check (should never happen due to guard above)
-        if let zombieIndex = session.players.firstIndex(where: { $0.id == firstPlayer.id }) {
-            session.players[zombieIndex].role = .zombie
-            print("🧟 Assigned zombie: \(session.players[zombieIndex].displayName)")
-        }
-    }
     
     // Assign teams for Capture The Flag (balanced teams)
     private func assignCTFTeams(session: inout GameSession) {
@@ -1536,6 +1516,12 @@ final class GameService: ObservableObject {
                 return
             }
 
+            if session.gameType == .zombieTag {
+                let isZombie = session.players[playerIndex].role == .zombie
+                session.players[playerIndex].role = isZombie ? .human : .zombie
+                return
+            }
+
             // If we're setting a hider as hunter, we need to demote a hunter
             if session.players[playerIndex].role == .hider {
                 if let hunterToDemote = session.players.first(where: { $0.role == .hunter && $0.id != playerId }),
@@ -1711,6 +1697,19 @@ final class GameService: ObservableObject {
                         }
                     }
                 }
+            }
+        } else if session.gameType == .zombieTag {
+            // Infected humans become zombies, so an all-zombie roster means
+            // the zombies won, even if the clock ran out at the same moment.
+            if !session.players.contains(where: { $0.role == .human && $0.isAlive }) {
+                stats.winner = .hunters
+            } else if let bubble = session.bubble,
+                      bubble.duration.isFinite,
+                      let elapsed = elapsedSinceMatchStart(for: bubble),
+                      elapsed >= bubble.duration {
+                stats.winner = .timeUp
+            } else {
+                stats.winner = .hiders
             }
         } else {
             let hiders = session.players.filter { $0.role == .hider }
@@ -3874,14 +3873,19 @@ final class GameService: ObservableObject {
     private func handleTagRejected(byPlayerId rejectorId: String) {
         guard let session = session,
               let currentPlayer = currentPlayer,
-              currentPlayer.role == .hunter,
+              currentPlayer.role == .hunter || currentPlayer.role == .zombie,
               currentPlayer.isAlive else { return }
-        guard session.players.contains(where: { $0.id == rejectorId && $0.role == .hider }) else { return }
+        let targetRole: PlayerRole = currentPlayer.role == .zombie ? .human : .hider
+        guard session.players.contains(where: { $0.id == rejectorId && $0.role == targetRole }) else { return }
         surfaceTagDeniedByTarget("Target denied the tag.")
     }
 
     /// Publish a short-lived message for hunters when a hider rejects their tag.
     private func surfaceTagDeniedByTarget(_ message: String) {
+        // Zombie Tag has no toast for this, so use its announcements.
+        if session?.gameType == .zombieTag {
+            announcementManager.post(message, type: .warning)
+        }
         tagDeniedByTargetMessage = message
         tagDeniedByTargetClearTask?.cancel()
         tagDeniedByTargetClearTask = Task { [weak self] in
@@ -4003,6 +4007,9 @@ final class GameService: ObservableObject {
     /// Publish a short-lived rejection message so the UI can show a toast.
     /// The message clears automatically after 4 seconds.
     private func surfaceTagRequestRejection(_ message: String) {
+        if session?.gameType == .zombieTag {
+            announcementManager.post(message, type: .warning)
+        }
         tagRequestRejectedMessage = message
         tagRequestRejectedClearTask?.cancel()
         tagRequestRejectedClearTask = Task { [weak self] in
@@ -4115,6 +4122,13 @@ final class GameService: ObservableObject {
                 } catch {
                     self.print("❌ Error syncing elimination to Firestore: \(error.localizedDescription)")
                 }
+            }
+            return
+        }
+
+        if session.gameType == .zombieTag {
+            if let callerId = currentPlayer?.id {
+                syncZombieTagEvent(.leftZone, session: session, callerId: callerId, targetId: playerId)
             }
             return
         }
@@ -4321,14 +4335,48 @@ final class GameService: ObservableObject {
         
         self.session = session
         
-        // Sync to Firestore
-        Task {
+        if let taggerId = tagger?.id {
+            syncZombieTagEvent(.infection, session: session, callerId: taggerId, targetId: playerId)
+        }
+    }
+
+    /// Send a Zombie Tag event to the server. If it fails, forget the local
+    /// catch so the zombie can try again.
+    private func syncZombieTagEvent(
+        _ event: ZombieTagRules.Event,
+        session: GameSession,
+        callerId: String,
+        targetId: String
+    ) {
+        guard !isRunningUnitTests else { return }
+
+        Task { @MainActor in
             do {
-                try await firestoreService.updateSession(session)
+                try await firestoreService.commitZombieTagEvent(
+                    event,
+                    sessionId: session.id,
+                    callerPlayerId: callerId,
+                    targetPlayerId: targetId
+                )
             } catch {
-                print("❌ Error syncing catch to Firestore: \(error)")
+                print("❌ Error syncing Zombie Tag event: \(error.localizedDescription)")
+                caughtPlayers.removeAll { $0 == targetId }
             }
         }
+    }
+
+    /// The zombie's phone records an infection, so the infected player learns
+    /// about it when the server update arrives.
+    private func announceInfectionIfNeeded(previousRole: PlayerRole?) {
+        guard session?.gameType == .zombieTag,
+              gameState == .active,
+              previousRole == .human,
+              currentPlayer?.role == .zombie else { return }
+
+        HapticFeedbackManager.shared.playerCaught()
+        pendingTagRequest = nil
+        lastCatchMessage = "You were infected! You're a zombie now."
+        announcementManager.post("You were infected! You're a zombie now.", type: .playerTagged)
     }
     
     // MARK: - Shared Manhunt catch mutation
@@ -4497,6 +4545,11 @@ final class GameService: ObservableObject {
             return false
         }
         return isValidTagAttempt(tagger: tagger, target: target, session: session)
+    }
+
+    /// Unit-test hook for a tag confirmed over Bluetooth.
+    func testing_confirmTag(playerId: String) {
+        handleTagConfirmed(playerId: playerId)
     }
 
     /// Unit-test hook for host-only game-over signaling.
@@ -5376,7 +5429,11 @@ final class GameService: ObservableObject {
                 if let playerId = self.currentPlayer?.id,
                    let player = session.players.first(where: { $0.id == playerId }) {
                     let wasAlive = self.currentPlayer?.isAlive ?? false
+                    let previousRole = self.currentPlayer?.role
                     self.currentPlayer = player
+                    if previousGameState == .active {
+                        self.announceInfectionIfNeeded(previousRole: previousRole)
+                    }
                     
                     // If player was eliminated but is now alive (reconnection), restart location updates
                     if !wasAlive && player.isAlive {

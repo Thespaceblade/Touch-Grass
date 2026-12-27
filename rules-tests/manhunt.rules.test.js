@@ -465,3 +465,66 @@ describe("Host handover", () => {
     await assertFails(claim("handover-10"));
   });
 });
+
+describe("Zombie Tag member updates", () => {
+  const zombie = player("zombie-player", "zombie-auth", "zombie");
+  const human = player("human-player", "human-auth", "human");
+  const host = player("host-player", "host-auth", "human");
+
+  async function seed(id) {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await context.firestore().doc(`sessions/${id}`).set(sessionBase({
+        id,
+        gameType: "zombieTag",
+        bubble: { startRadius: 300 },
+        ...roster([host, zombie, human]),
+      }));
+    });
+  }
+
+  function update(id, auth, data) {
+    return testEnv.authenticatedContext(auth).firestore().doc(`sessions/${id}`).update(data);
+  }
+
+  it("lets a non-host zombie infect a human", async () => {
+    await seed("zombie-1");
+    await assertSucceeds(update("zombie-1", "zombie-auth", {
+      players: [host, zombie, { ...human, role: "zombie" }],
+      firstTaggedPlayerId: "human-player",
+    }));
+  });
+
+  it("lets a later infection keep the first tagged player", async () => {
+    await seed("zombie-2");
+    await assertSucceeds(update("zombie-2", "zombie-auth", {
+      players: [host, zombie, { ...human, role: "zombie" }],
+      firstTaggedPlayerId: "human-player",
+    }));
+    await assertSucceeds(update("zombie-2", "human-auth", {
+      players: [{ ...host, role: "zombie" }, zombie, { ...human, role: "zombie" }],
+      firstTaggedPlayerId: "human-player",
+    }));
+  });
+
+  it("lets a human report leaving the zone", async () => {
+    await seed("zombie-3");
+    await assertSucceeds(update("zombie-3", "human-auth", {
+      players: [host, zombie, { ...human, isAlive: false }],
+    }));
+  });
+
+  it("denies a member changing the zone along with a tag", async () => {
+    await seed("zombie-4");
+    await assertFails(update("zombie-4", "zombie-auth", {
+      players: [host, zombie, { ...human, role: "zombie" }],
+      bubble: { startRadius: 100 },
+    }));
+  });
+
+  it("denies outsiders", async () => {
+    await seed("zombie-5");
+    await assertFails(update("zombie-5", "stranger", {
+      players: [host, zombie, { ...human, role: "zombie" }],
+    }));
+  });
+});

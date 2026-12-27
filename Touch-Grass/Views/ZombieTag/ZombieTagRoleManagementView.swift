@@ -19,7 +19,8 @@ struct ZombieTagRoleManagementView: View {
     }
     
     private var currentHumans: [Player] {
-        session.players.filter { $0.role == .human }
+        // Lobby players hold a placeholder role until the game starts.
+        session.players.filter { $0.role != .zombie }
     }
     
     var body: some View {
@@ -99,7 +100,11 @@ struct ZombieTagRoleManagementView: View {
                                     .foregroundColor(AppColors.cartoonInk.opacity(0.68))
                             }
                             
-                            if currentZombies.count != session.hunterCount {
+                            if currentZombies.isEmpty {
+                                Text("No zombies picked. \(session.hunterCount) will be chosen at random when the game starts.")
+                                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                                    .foregroundColor(AppColors.cartoonInk.opacity(0.72))
+                            } else if currentZombies.count != session.hunterCount {
                                 HStack(spacing: AppSpacing.xs) {
                                     Image(systemName: "exclamationmark.triangle.fill")
                                         .foregroundColor(AppColors.warning)
