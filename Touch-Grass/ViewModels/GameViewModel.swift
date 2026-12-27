@@ -481,7 +481,8 @@ final class GameViewModel: ObservableObject {
         #if DEBUG
         let minHunterCount = 0
         #else
-        let minHunterCount = 1
+        // CTF has no hunters.
+        let minHunterCount = gameService.session?.gameType == .captureTheFlag ? 0 : 1
         #endif
         guard hunterCount >= minHunterCount else {
             presentLobbyMessage("Hunter count must be at least \(minHunterCount).")
@@ -569,7 +570,7 @@ final class GameViewModel: ObservableObject {
         let vmMinHiders = 0
         #else
         let vmMinPlayers = session.gameType.minimumPlayers
-        let vmMinHunters = 1
+        let vmMinHunters = session.gameType == .captureTheFlag ? 0 : 1
         let vmMinHiders = 1
         #endif
         guard session.players.count >= vmMinPlayers else {
