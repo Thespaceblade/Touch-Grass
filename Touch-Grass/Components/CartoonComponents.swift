@@ -495,10 +495,9 @@ struct CartoonSecondaryButtonStyle: ButtonStyle {
 
 // MARK: - CartoonSheetToolbarButton
 
-/// Compact cartoon capsule for navigation-bar Cancel / Done actions.
-/// Uses the same chip language as map "Reset" and preset buttons — not
-/// `CartoonSecondaryButtonStyle`, which stretches to `maxWidth: .infinity`
-/// and renders poorly inside `.toolbar`.
+/// Compact cartoon capsule for sheet Cancel / Done actions.
+/// Matches the solid "Back to Games" chip language: cream/accent fill,
+/// ink outline, and a hard offset shadow with no translucent material.
 struct CartoonSheetToolbarButton: View {
     enum Style {
         /// Cream fill, ink text — dismiss without committing.
@@ -526,25 +525,59 @@ struct CartoonSheetToolbarButton: View {
             HapticFeedbackManager.shared.selection()
             action()
         }) {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 13, weight: .black, design: .rounded))
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
                 Text(title)
-                    .font(.system(size: 13, weight: .black, design: .rounded))
-                    .tracking(0.4)
+                    .font(.system(size: 15, weight: .black, design: .rounded))
                     .textCase(.uppercase)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
             .foregroundColor(foreground)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, AppSpacing.md)
+            .padding(.vertical, AppSpacing.sm)
             .background(fillColor)
             .clipShape(Capsule())
             .overlay(Capsule().stroke(inkColor, lineWidth: 2))
-            .background(shadowCapsule(offset: 2.5))
+            .background(shadowCapsule(offset: 2))
         }
         .buttonStyle(PlainButtonStyle())
+    }
+}
+
+struct CartoonSheetActionRow: View {
+    enum Placement {
+        case leading
+        case trailing
+    }
+
+    let title: String
+    let systemImage: String
+    var style: CartoonSheetToolbarButton.Style = .secondary
+    var accent: Color = AppColors.grassPrimary
+    var placement: Placement = .leading
+    let action: () -> Void
+
+    var body: some View {
+        HStack {
+            if placement == .trailing {
+                Spacer(minLength: AppSpacing.sm)
+            }
+
+            CartoonSheetToolbarButton(
+                title: title,
+                systemImage: systemImage,
+                style: style,
+                accent: accent,
+                action: action
+            )
+
+            if placement == .leading {
+                Spacer(minLength: AppSpacing.sm)
+            }
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 

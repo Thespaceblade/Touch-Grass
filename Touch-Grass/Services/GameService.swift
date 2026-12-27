@@ -127,8 +127,6 @@ final class GameService: ObservableObject {
     
     // Prevent listener from overwriting our local updates
     private var isUpdatingSession: Bool = false
-    private var isStartingGameFromServerSnapshot: Bool = false
-    private var isBeginGameRefreshInFlight: Bool = false
     private var isRunningUnitTests: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil ||
         NSClassFromString("XCTestCase") != nil ||
@@ -197,6 +195,7 @@ final class GameService: ObservableObject {
     // Network and connection status
     @Published var networkError: String?
     @Published var isConnected: Bool = true
+    @Published private(set) var remoteSessionUnavailable: Bool = false
     
         // CTF: Flag phone disconnect tracking
         @Published var flagPhoneDisconnected: [Flag.Team: Bool] = [:] // Track which flag phones are disconnected
@@ -334,7 +333,22 @@ final class GameService: ObservableObject {
         mutation(&working)
         working.players = LobbyRosterMerge.merge(server: serverPlayers, mutated: working.players)
 
-        try await firestoreService.updateSession(working)
+        if let requiredState = requireState {
+            do {
+                try await firestoreService.updateSession(
+                    working,
+                    requiringCurrentGameState: requiredState
+                )
+            } catch {
+                let nsError = error as NSError
+                if nsError.userInfo["updateSessionPrecondition"] as? String == "wrongState" {
+                    throw LobbyCommitError.wrongState
+                }
+                throw error
+            }
+        } else {
+            try await firestoreService.updateSession(working)
+        }
 
         self.session = working
         self.gameState = working.gameState
@@ -394,6 +408,8 @@ final class GameService: ObservableObject {
             } catch LobbyCommitError.serverSessionMissing {
                 print("❌ Lobby commit blocked: server session missing")
                 networkError = "Lobby is no longer available."
+                isConnected = true
+                remoteSessionUnavailable = true
             } catch {
                 print("❌ Lobby commit failed: \(error.localizedDescription)")
                 networkError = "Couldn't sync change. Check your connection."
@@ -630,6 +646,7 @@ final class GameService: ObservableObject {
     // Published error message for UI
     @Published var beginGameError: String?
     @Published var beginGameErrorAction: BeginGameErrorAction? = nil
+    @Published private(set) var isBeginGameTransitionPending: Bool = false
     
     // Error action type for begin game errors
     enum BeginGameErrorAction {
@@ -643,139 +660,263 @@ final class GameService: ObservableObject {
         // Clear any previous error
         beginGameError = nil
         beginGameErrorAction = nil
-        
+
         print("🎮 GameService.beginGame() called")
-        
-        guard var session = session else {
-            let error = "Cannot begin game: No session exists. Please create a session first."
-            print("❌ \(error)")
-            beginGameError = error
-            beginGameErrorAction = .openSessionSetup
-            // Ensure game state stays in lobby
-            if gameState != .lobby {
-                gameState = .lobby
-            }
+
+        guard let localSession = session else {
+            setBeginGameFailure(
+                "Cannot begin game: No session exists. Please create a session first.",
+                action: .openSessionSetup
+            )
             return
         }
-        
+
         print("   📊 Session info:")
-        print("      - Game type: \(session.gameType.rawValue)")
-        print("      - Players: \(session.players.count)")
-        print("      - Hunter count: \(session.hunterCount)")
-        print("      - Bubble configured: \(session.bubble != nil)")
+        print("      - Game type: \(localSession.gameType.rawValue)")
+        print("      - Players: \(localSession.players.count)")
+        print("      - Hunter count: \(localSession.hunterCount)")
+        print("      - Bubble configured: \(localSession.bubble != nil)")
 
         guard isCurrentPlayerSessionHost() else {
-            let error = "Only the host can begin the game."
-            print("❌ \(error)")
-            beginGameError = error
-            beginGameErrorAction = .dismiss
-            if gameState != .lobby {
-                gameState = .lobby
-            }
+            setBeginGameFailure("Only the host can begin the game.", action: .dismiss)
             return
+        }
+
+        guard localSession.gameState == .lobby else {
+            setBeginGameFailure(
+                "Cannot begin game: this session is already \(localSession.gameState.rawValue).",
+                action: .dismiss,
+                resetToLobby: false
+            )
+            return
+        }
+
+        if isBeginGameTransitionPending {
+            print("⏳ Begin game already syncing latest lobby snapshot")
+            return
+        }
+
+        if isRunningUnitTests {
+            guard let preparedSession = prepareBeginGameSession(from: localSession) else { return }
+            applyBeginGameSessionLocally(preparedSession)
+            return
+        }
+
+        isBeginGameTransitionPending = true
+        Task { @MainActor in
+            await beginGameFromLatestServerSnapshot(
+                sessionId: localSession.id,
+                localSession: localSession
+            )
+        }
+    }
+
+    private func beginGameFromLatestServerSnapshot(sessionId: String, localSession: GameSession) async {
+        let maxAttempts = 2
+        var lastCommitError: Error?
+
+        for attempt in 1...maxAttempts {
+            let serverSession: GameSession
+            do {
+                guard let fetchedSession = try await firestoreService.fetchSession(sessionId: sessionId) else {
+                    setBeginGameFailure(
+                        "Cannot begin game: this lobby no longer exists.",
+                        action: .dismiss
+                    )
+                    return
+                }
+                serverSession = fetchedSession
+            } catch {
+                print("❌ Error refreshing lobby before begin game: \(error.localizedDescription)")
+                setBeginGameFailure(
+                    "Couldn't refresh the lobby. Check your connection and try again.",
+                    action: .dismiss,
+                    markDisconnected: true
+                )
+                return
+            }
+
+            if serverSession.gameState == .active || serverSession.gameState == .flagPlacement {
+                applyBeginGameSessionLocally(serverSession)
+                isBeginGameTransitionPending = false
+                isConnected = true
+                networkError = nil
+                return
+            }
+
+            let startSource = mergeLocalLobbySettings(
+                serverSession: serverSession,
+                localSession: localSession
+            )
+
+            self.session = startSource
+            self.gameState = startSource.gameState
+            if let localPlayerId = currentPlayer?.id,
+               let refreshed = startSource.players.first(where: { $0.id == localPlayerId }) {
+                currentPlayer = refreshed
+            }
+
+            guard let preparedSession = prepareBeginGameSession(from: startSource) else {
+                isBeginGameTransitionPending = false
+                return
+            }
+
+            do {
+                try await firestoreService.updateSession(
+                    preparedSession,
+                    requiringCurrentGameState: .lobby
+                )
+                applyBeginGameSessionLocally(preparedSession)
+                isBeginGameTransitionPending = false
+                isConnected = true
+                networkError = nil
+                print("✅ Begin game Firestore commit complete")
+                return
+            } catch {
+                lastCommitError = error
+                print("❌ Error updating session in Firestore (begin attempt \(attempt)/\(maxAttempts)): \(error.localizedDescription)")
+            }
+        }
+
+        if let lastCommitError {
+            print("❌ Begin game failed after retry: \(lastCommitError.localizedDescription)")
+        }
+
+        if let refreshedSession = try? await firestoreService.fetchSession(sessionId: sessionId) {
+            self.session = refreshedSession
+            self.gameState = refreshedSession.gameState
+            if let playerId = self.currentPlayer?.id,
+               let refreshedPlayer = refreshedSession.players.first(where: { $0.id == playerId }) {
+                self.currentPlayer = refreshedPlayer
+            }
+        } else if self.session?.id == localSession.id {
+            self.session = localSession
+            self.gameState = localSession.gameState
+            if let playerId = self.currentPlayer?.id,
+               let previousPlayer = localSession.players.first(where: { $0.id == playerId }) {
+                self.currentPlayer = previousPlayer
+            }
+        }
+
+        setBeginGameFailure(
+            "Couldn't start the game. Check your connection and try again.",
+            action: .dismiss,
+            markDisconnected: true
+        )
+    }
+
+    private func mergeLocalLobbySettings(serverSession: GameSession, localSession: GameSession) -> GameSession {
+        guard serverSession.id == localSession.id,
+              localSession.gameState == .lobby else {
+            return serverSession
+        }
+
+        var merged = serverSession
+
+        if let localBubble = localSession.bubble {
+            merged.bubble = localBubble
+        }
+        merged.catchDistance = localSession.catchDistance
+        merged.hunterCount = localSession.hunterCount
+        merged.teamABase = localSession.teamABase ?? merged.teamABase
+        merged.teamBBase = localSession.teamBBase ?? merged.teamBBase
+        merged.scoreLimit = localSession.scoreLimit
+        merged.teamAFlagPlaced = localSession.teamAFlagPlaced
+        merged.teamBFlagPlaced = localSession.teamBFlagPlaced
+        merged.teamASafeZone = localSession.teamASafeZone
+        merged.teamBSafeZone = localSession.teamBSafeZone
+        merged.flagCarriers = localSession.flagCarriers
+        merged.flags = localSession.flags
+
+        let localPlayersById = Dictionary(uniqueKeysWithValues: localSession.players.map { ($0.id, $0) })
+        merged.players = serverSession.players.map { serverPlayer in
+            localPlayersById[serverPlayer.id] ?? serverPlayer
+        }
+
+        return merged
+    }
+
+    private func setBeginGameFailure(
+        _ error: String,
+        action: BeginGameErrorAction,
+        resetToLobby: Bool = true,
+        markDisconnected: Bool = false
+    ) {
+        print("❌ \(error)")
+        beginGameError = error
+        beginGameErrorAction = action
+        isBeginGameTransitionPending = false
+
+        if resetToLobby && gameState != .lobby {
+            gameState = .lobby
+        }
+
+        if markDisconnected {
+            networkError = error
+            isConnected = false
+        }
+    }
+
+    private func prepareBeginGameSession(from sourceSession: GameSession) -> GameSession? {
+        var session = sourceSession
+
+        guard session.isDeviceHost(currentPlayer) else {
+            setBeginGameFailure("Only the host can begin the game.", action: .dismiss)
+            return nil
         }
 
         guard session.gameState == .lobby else {
-            let error = "Cannot begin game: this session is already \(session.gameState.rawValue)."
-            print("❌ \(error)")
-            beginGameError = error
-            beginGameErrorAction = .dismiss
-            return
+            setBeginGameFailure(
+                "Cannot begin game: this session is already \(session.gameState.rawValue).",
+                action: .dismiss,
+                resetToLobby: false
+            )
+            return nil
         }
 
-        let shouldRefreshBeforeBegin = !isRunningUnitTests
-
-        if shouldRefreshBeforeBegin && isBeginGameRefreshInFlight {
-            print("⏳ Begin game already refreshing latest lobby snapshot")
-            return
-        }
-
-        if shouldRefreshBeforeBegin && !isStartingGameFromServerSnapshot {
-            isBeginGameRefreshInFlight = true
-            Task { @MainActor in
-                defer { self.isBeginGameRefreshInFlight = false }
-                do {
-                    guard let serverSession = try await firestoreService.fetchSession(sessionId: session.id) else {
-                        beginGameError = "Cannot begin game: this lobby no longer exists."
-                        beginGameErrorAction = .dismiss
-                        return
-                    }
-                    self.session = serverSession
-                    self.gameState = serverSession.gameState
-                    if let localPlayerId = currentPlayer?.id,
-                       let refreshed = serverSession.players.first(where: { $0.id == localPlayerId }) {
-                        currentPlayer = refreshed
-                    }
-                    self.isStartingGameFromServerSnapshot = true
-                    beginGame()
-                    self.isStartingGameFromServerSnapshot = false
-                } catch {
-                    self.isStartingGameFromServerSnapshot = false
-                    print("❌ Error refreshing lobby before begin game: \(error.localizedDescription)")
-                    beginGameError = "Couldn't refresh the lobby. Check your connection and try again."
-                    beginGameErrorAction = .dismiss
-                    networkError = "Couldn't refresh the lobby. Check your connection and try again."
-                    isConnected = false
-                }
-            }
-            return
-        }
-        
         // CTF-specific validation
         if session.gameType == .captureTheFlag {
             // CTF requires at least 2 players
             guard session.players.count >= 2 else {
-                let error = "Capture The Flag requires at least 2 players. Currently \(session.players.count) player(s)."
-                print("❌ \(error)")
-                beginGameError = error
-                beginGameErrorAction = .openSessionSetup
-                if gameState != .lobby {
-                    gameState = .lobby
-                }
-                return
+                setBeginGameFailure(
+                    "Capture The Flag requires at least 2 players. Currently \(session.players.count) player(s).",
+                    action: .openSessionSetup
+                )
+                return nil
             }
-            
+
             // Check that both teams have players
             let teamACount = session.players.filter { $0.team == .teamA }.count
             let teamBCount = session.players.filter { $0.team == .teamB }.count
-            
+
             guard teamACount > 0 && teamBCount > 0 else {
-                let error = "Both teams need at least 1 player. Team A: \(teamACount), Team B: \(teamBCount)."
-                print("❌ \(error)")
-                beginGameError = error
-                beginGameErrorAction = .openTeamManagement
-                if gameState != .lobby {
-                    gameState = .lobby
-                }
-                return
+                setBeginGameFailure(
+                    "Both teams need at least 1 player. Team A: \(teamACount), Team B: \(teamBCount).",
+                    action: .openTeamManagement
+                )
+                return nil
             }
-            
+
             // Check that team bases are set
             guard session.teamABase != nil && session.teamBBase != nil else {
-                let error = "Team bases must be configured. Please set Team A and Team B base locations in settings."
-                print("❌ \(error)")
-                beginGameError = error
-                beginGameErrorAction = .openSettings
-                if gameState != .lobby {
-                    gameState = .lobby
-                }
-                return
+                setBeginGameFailure(
+                    "Team bases must be configured. Please set Team A and Team B base locations in settings.",
+                    action: .openSettings
+                )
+                return nil
             }
-            
+
             // Check flag players if any are designated
             let teamAFlag = session.players.first { $0.team == .teamA && $0.isFlag }
             let teamBFlag = session.players.first { $0.team == .teamB && $0.isFlag }
-            
+
             // If one team has a flag player, both must have one
             if (teamAFlag != nil && teamBFlag == nil) || (teamAFlag == nil && teamBFlag != nil) {
-                let error = "Both teams must have a flag player designated, or neither team. Please designate flag players in Team Management."
-                print("❌ \(error)")
-                beginGameError = error
-                beginGameErrorAction = .openTeamManagement
-                if gameState != .lobby {
-                    gameState = .lobby
-                }
-                return
+                setBeginGameFailure(
+                    "Both teams must have a flag player designated, or neither team. Please designate flag players in Team Management.",
+                    action: .openTeamManagement
+                )
+                return nil
             }
         } else {
             #if DEBUG
@@ -784,17 +925,14 @@ final class GameService: ObservableObject {
             let minPlayers = session.gameType.minimumPlayers
             #endif
             guard session.players.count >= minPlayers else {
-                let error = "Cannot begin game: Need at least \(minPlayers) player(s) to start. Currently \(session.players.count) player(s)."
-                print("❌ \(error)")
-                beginGameError = error
-                beginGameErrorAction = .openSessionSetup
-                if gameState != .lobby {
-                    gameState = .lobby
-                }
-                return
+                setBeginGameFailure(
+                    "Cannot begin game: Need at least \(minPlayers) player(s) to start. Currently \(session.players.count) player(s).",
+                    action: .openSessionSetup
+                )
+                return nil
             }
         }
-        
+
         #if DEBUG
         let minHunters = 0
         #else
@@ -802,16 +940,14 @@ final class GameService: ObservableObject {
         #endif
         print("   🔍 Validation: hunterCount = \(session.hunterCount)")
         guard session.hunterCount >= minHunters else {
-            let error = "Cannot begin game: Need at least \(minHunters) hunter(s). Currently \(session.hunterCount)."
-            print("❌ \(error)")
-            beginGameError = error
-            if gameState != .lobby {
-                gameState = .lobby
-            }
-            return
+            setBeginGameFailure(
+                "Cannot begin game: Need at least \(minHunters) hunter(s). Currently \(session.hunterCount).",
+                action: .dismiss
+            )
+            return nil
         }
         print("   ✅ Hunter count validation passed: \(session.hunterCount)")
-        
+
         if session.gameType != .captureTheFlag {
             let hiderCount = session.players.count - session.hunterCount
             print("   🔍 Validation: \(session.players.count) players - \(session.hunterCount) hunters = \(hiderCount) hiders")
@@ -821,17 +957,15 @@ final class GameService: ObservableObject {
             let minHiders = 1
             #endif
             guard hiderCount >= minHiders else {
-                let error = "Cannot begin game: Need at least \(minHiders) hider(s). Currently \(hiderCount)."
-                print("❌ \(error)")
-                beginGameError = error
-                if gameState != .lobby {
-                    gameState = .lobby
-                }
-                return
+                setBeginGameFailure(
+                    "Cannot begin game: Need at least \(minHiders) hider(s). Currently \(hiderCount).",
+                    action: .dismiss
+                )
+                return nil
             }
             print("   ✅ Hider count validation passed: \(hiderCount) hiders")
         }
-        
+
         // CTF doesn't strictly require bubble (uses bases), but create one if missing
         if session.gameType == .captureTheFlag && session.bubble == nil {
             // Create a default bubble centered on first player for zone boundaries
@@ -849,19 +983,15 @@ final class GameService: ObservableObject {
                 print("🚩 Created default bubble for CTF")
             }
         }
-        
+
         guard var bubble = session.bubble else {
-            let error = "Cannot begin game: Game settings (bubble) not configured. Please configure the game settings first by tapping the settings button."
-            print("❌ \(error)")
-            beginGameError = error
-            beginGameErrorAction = .openSettings
-            // Ensure game state stays in lobby
-            if gameState != .lobby {
-                gameState = .lobby
-            }
-            return
+            setBeginGameFailure(
+                "Cannot begin game: Game settings (bubble) not configured. Please configure the game settings first by tapping the settings button.",
+                action: .openSettings
+            )
+            return nil
         }
-        
+
         // Manhunt / Zombie Tag: the lobby UI shows a countdown after `gameState` becomes `.active`,
         // but `startUpdateTimer()` already runs `checkGameOver()`. `configureGame` uses a real
         // `Date()` for `bubble.startTime`, so "elapsed" would include lobby + countdown and can
@@ -877,8 +1007,6 @@ final class GameService: ObservableObject {
         print("   Hunter count: \(session.hunterCount)")
         print("   Total players: \(session.players.count)")
 
-        let preBeginSession = self.session
-        
         // Assign roles based on game type
         if session.gameType == .zombieTag {
             // Zombie Tag: Assign one random zombie, rest are humans
@@ -889,19 +1017,19 @@ final class GameService: ObservableObject {
             initializeCTFFlags(session: &session)
         } else {
             // Manhunt: Assign hunters based on game number
-        if session.gameNumber == 1 {
-            // First game: Randomly assign hunters
-            assignRandomHunters(session: &session, count: session.hunterCount)
-        } else {
-            // Subsequent games: First tagged player becomes hunter
-            assignHuntersFromFirstTagged(session: &session, count: session.hunterCount)
+            if session.gameNumber == 1 {
+                // First game: Randomly assign hunters
+                assignRandomHunters(session: &session, count: session.hunterCount)
+            } else {
+                // Subsequent games: First tagged player becomes hunter
+                assignHuntersFromFirstTagged(session: &session, count: session.hunterCount)
             }
         }
-        
+
         // `bubble.startTime` is `Date.distantFuture` for Manhunt/Zombie until the host's
         // countdown finishes and `startGameTimer()` commits the real match start.
         session.bubble = bubble
-        
+
         session.endReason = nil
 
         // CTF: Set game state to flag placement if flags need to be placed
@@ -921,12 +1049,18 @@ final class GameService: ObservableObject {
                 session.gameState = .flagPlacement
             } else {
                 // No flag players - go straight to active
-        session.gameState = .active
+                session.gameState = .active
             }
         } else {
             session.gameState = .active
         }
-        
+
+        return session
+    }
+
+    private func applyBeginGameSessionLocally(_ session: GameSession) {
+        var session = session
+
         // Reset game state
         shouldEndGame = false
         awaitingServerGameEnd = false
@@ -959,15 +1093,15 @@ final class GameService: ObservableObject {
            let playerId = currentPlayer?.id, let playerName = currentPlayer?.displayName {
             bluetoothTagService.start(playerId: playerId, playerName: playerName)
         }
-        
-        // Update both session and explicit gameState
-        // Set flag to prevent listener from overwriting
-        isUpdatingSession = true
-        
+
+        isUpdatingSession = false
+
         // Update state synchronously first to ensure UI reacts immediately
         self.session = session
         self.gameState = session.gameState  // Use session's gameState (may be .flagPlacement for CTF)
-        
+        self.remoteReadySessionId = session.id
+        self.isBeginGameTransitionPending = false
+
         // Update current player if their role changed
         if let playerId = currentPlayer?.id,
            let updatedPlayer = session.players.first(where: { $0.id == playerId }) {
@@ -997,49 +1131,11 @@ final class GameService: ObservableObject {
             print("✅ Task: Verifying state is \(self.gameState)")
             print("✅ Task: Session state is \(self.session?.gameState.rawValue ?? "nil")")
         }
-        
-        if isRunningUnitTests {
-            isUpdatingSession = false
-            startUpdateTimer()
-            return
+
+        if let localId = currentPlayer?.id {
+            saveResumeSnapshot(for: session, localPlayerId: localId, force: true)
         }
 
-        // Sync to Firestore (async, but state is already updated above)
-        Task {
-            do {
-                try await firestoreService.updateSession(session)
-                // Clear flag after Firestore update completes
-                await MainActor.run {
-                    self.isUpdatingSession = false
-                    print("✅ Firestore update complete, listener re-enabled")
-                }
-            } catch {
-                print("❌ Error updating session in Firestore: \(error)")
-                let refreshedSession = try? await firestoreService.fetchSession(sessionId: session.id)
-                // Clear flag even on error, but keep the state change
-                await MainActor.run {
-                    self.isUpdatingSession = false
-                    if let refreshedSession {
-                        self.session = refreshedSession
-                        self.gameState = refreshedSession.gameState
-                        if let playerId = self.currentPlayer?.id,
-                           let refreshedPlayer = refreshedSession.players.first(where: { $0.id == playerId }) {
-                            self.currentPlayer = refreshedPlayer
-                        }
-                    } else if self.session?.id == session.id, let preBeginSession {
-                        self.session = preBeginSession
-                        self.gameState = preBeginSession.gameState
-                        if let playerId = self.currentPlayer?.id,
-                           let previousPlayer = preBeginSession.players.first(where: { $0.id == playerId }) {
-                            self.currentPlayer = previousPlayer
-                        }
-                    }
-                    self.networkError = "Couldn't start the game. Check your connection and try again."
-                    self.isConnected = false
-                }
-            }
-        }
-        
         startUpdateTimer()
     }
     
@@ -1685,7 +1781,9 @@ final class GameService: ObservableObject {
         let currentSession = session
         let leavingPlayerId = currentPlayer?.id
 
-        if let currentSession, let leavingPlayerId {
+        if remoteSessionUnavailable {
+            print("🚪 Remote session already unavailable; clearing local lobby state")
+        } else if let currentSession, let leavingPlayerId {
             let sessionId = currentSession.id
             let isHostDevice = currentSession.isDeviceHost(playerId: leavingPlayerId)
 
@@ -1700,20 +1798,30 @@ final class GameService: ObservableObject {
                     print("👋 Removed local player from session: \(sessionId)")
                 }
             } catch {
-                print("❌ Error updating session on leave: \(error)")
-                networkError = "Couldn't leave the session. Check your connection and try again."
-                isConnected = false
-                return false
+                if isSessionMissingLeaveError(error) {
+                    print("🚪 Session \(sessionId) was already gone on leave; clearing local lobby state")
+                } else {
+                    print("❌ Error updating session on leave: \(error)")
+                    networkError = "Couldn't leave the session. Check your connection and try again."
+                    isConnected = false
+                    return false
+                }
             }
         }
 
-        stopUpdateTimer()
-        stopSessionListener()
-        bluetoothTagService.stop()
-        locationService.stop()
-        GuestSessionStore.shared.clear(reason: "leaveSession")
-        resetLocalGameState()
+        abandonSessionLocally(reason: "leaveSession")
         return true
+    }
+
+    private func isSessionMissingLeaveError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.userInfo["leaveSessionErrorKind"] as? String == "sessionMissing" {
+            return true
+        }
+        if nsError.domain == "FirestoreService", nsError.code == -30 {
+            return true
+        }
+        return false
     }
 
     /// Hard reset used when switching game modes or in debug. Deletes
@@ -1777,6 +1885,7 @@ final class GameService: ObservableObject {
         eliminationAnimationTrigger = false
         networkError = nil
         isConnected = true
+        remoteSessionUnavailable = false
         flagPhoneDisconnected = [:]
         canTagPlayerId = nil
         pendingTagRequest = nil
@@ -1787,16 +1896,23 @@ final class GameService: ObservableObject {
         remoteReadySessionId = nil
     }
 
-    /// Clear local state after a remote terminal event without modifying
-    /// Firestore. Used when another device receives `ended(hostLeft)`.
-    func discardEndedSessionLocally(reason: String) {
-        print("🧹 Discarding ended session locally: \(reason)")
+    /// Clear local state without modifying Firestore. Used for terminal
+    /// remote events and as a last-resort escape when explicit Leave cannot
+    /// reach a stale or missing lobby.
+    func abandonSessionLocally(reason: String) {
+        print("🧹 Abandoning session locally: \(reason)")
         stopUpdateTimer()
         stopSessionListener()
         bluetoothTagService.stop()
         locationService.stop()
         GuestSessionStore.shared.clear(reason: reason)
         resetLocalGameState()
+    }
+
+    /// Clear local state after a remote terminal event without modifying
+    /// Firestore. Used when another device receives `ended(hostLeft)`.
+    func discardEndedSessionLocally(reason: String) {
+        abandonSessionLocally(reason: reason)
     }
     
     // Play Again - reset game state but keep session
@@ -5117,9 +5233,9 @@ final class GameService: ObservableObject {
                         self.print("⚠️ Session not found in Firestore - may have been deleted")
                         // Check if we have a current session that was deleted
                         if self.session != nil {
-                            self.networkError = "Session was deleted. The game may have ended."
-                            self.isConnected = false
-                            // Don't clear session immediately - allow reconnection attempt
+                            self.networkError = "Lobby is no longer available."
+                            self.isConnected = true
+                            self.remoteSessionUnavailable = true
                         }
                         // The resume snapshot is only useful if the Firestore
                         // doc still exists; drop it so the next launch lands

@@ -255,6 +255,71 @@ final class FirestoreService: ObservableObject {
         try await sessionRef.setData(data, merge: true)
     }
 
+    func updateSession(_ session: GameSession, requiringCurrentGameState requiredState: GameState) async throws {
+        let sessionRef = db.collection("sessions").document(session.id)
+        let data = try sessionToDictionary(session)
+
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            db.runTransaction({ [self] transaction, errorPointer -> Any? in
+                let snapshot: DocumentSnapshot
+                do {
+                    snapshot = try transaction.getDocument(sessionRef)
+                } catch let fetchError as NSError {
+                    errorPointer?.pointee = fetchError
+                    return nil
+                }
+
+                guard snapshot.exists, let raw = snapshot.data() else {
+                    errorPointer?.pointee = NSError(
+                        domain: "FirestoreService",
+                        code: -70,
+                        userInfo: [
+                            NSLocalizedDescriptionKey: "Session document not found for guarded update",
+                            "updateSessionPrecondition": "sessionMissing"
+                        ]
+                    )
+                    return nil
+                }
+
+                let currentSession: GameSession
+                do {
+                    currentSession = try self.dictionaryToSession(raw, id: snapshot.documentID)
+                } catch {
+                    errorPointer?.pointee = NSError(
+                        domain: "FirestoreService",
+                        code: -71,
+                        userInfo: [
+                            NSLocalizedDescriptionKey: "Session data could not be read for guarded update",
+                            "updateSessionPrecondition": "decodeFailed"
+                        ]
+                    )
+                    return nil
+                }
+
+                guard currentSession.gameState == requiredState else {
+                    errorPointer?.pointee = NSError(
+                        domain: "FirestoreService",
+                        code: -72,
+                        userInfo: [
+                            NSLocalizedDescriptionKey: "Session state changed before guarded update",
+                            "updateSessionPrecondition": "wrongState"
+                        ]
+                    )
+                    return nil
+                }
+
+                transaction.setData(data, forDocument: sessionRef, merge: true)
+                return true
+            }) { _, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume()
+                }
+            }
+        }
+    }
+
     // MARK: - Join Session
 
     enum JoinSessionError: LocalizedError {

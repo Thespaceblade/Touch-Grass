@@ -17,8 +17,7 @@ struct ManhuntInfoView: View {
             accent: AppColors.manhuntPrimary,
             secondary: AppColors.manhuntSecondary,
             sections: sections,
-            onDone: { dismiss() },
-            useCartoonToolbarDismiss: true
+            onDone: { dismiss() }
         )
     }
 

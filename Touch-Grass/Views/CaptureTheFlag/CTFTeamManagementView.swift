@@ -44,6 +44,15 @@ struct CTFTeamManagementView: View {
                 
                 ScrollView {
                     VStack(spacing: AppSpacing.lg) {
+                        CartoonSheetActionRow(
+                            title: "Done",
+                            systemImage: "checkmark",
+                            style: .primary,
+                            accent: AppColors.ctfPrimary,
+                            action: { dismiss() }
+                        )
+                        .padding(.top, AppSpacing.sm)
+
                         VStack(spacing: AppSpacing.sm) {
                             CartoonConfigurationHero(
                                 iconName: "flag.2.crossed.fill",
@@ -64,7 +73,6 @@ struct CTFTeamManagementView: View {
                                 }
                             }
                         }
-                        .padding(.top, AppSpacing.md)
                         
                         // Team A Section
                         VStack(alignment: .leading, spacing: AppSpacing.sm) {
@@ -209,13 +217,7 @@ struct CTFTeamManagementView: View {
                 .safeAreaPadding(.bottom, AppSpacing.lg)
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                        .font(.system(size: 16, weight: .black, design: .rounded))
-                        .foregroundColor(AppColors.ctfPrimary)
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
         }
     }
     
