@@ -1096,6 +1096,14 @@ struct CTFLobbyView: View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: AppSpacing.lg) {
+                    CartoonSheetActionRow(
+                        title: "Done",
+                        systemImage: "checkmark",
+                        style: .primary,
+                        accent: primaryColor,
+                        action: { showPlayerListInfo = false }
+                    )
+
                     // Header
                     VStack(alignment: .leading, spacing: AppSpacing.sm) {
                         Text("Player List Icons")
@@ -1310,14 +1318,7 @@ struct CTFLobbyView: View {
                 .padding(AppSpacing.lg)
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") {
-                        showPlayerListInfo = false
-                    }
-                    .foregroundColor(primaryColor)
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
         }
     }
 }

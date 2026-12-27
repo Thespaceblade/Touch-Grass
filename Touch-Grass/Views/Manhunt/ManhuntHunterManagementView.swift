@@ -33,6 +33,15 @@ struct ManhuntHunterManagementView: View {
                 
                 ScrollView {
                     VStack(spacing: AppSpacing.lg) {
+                        CartoonSheetActionRow(
+                            title: "Done",
+                            systemImage: "checkmark",
+                            style: .primary,
+                            accent: AppColors.hunterPrimary,
+                            action: { dismiss() }
+                        )
+                        .padding(.top, AppSpacing.sm)
+
                         VStack(spacing: AppSpacing.md) {
                             CartoonConfigurationHero(
                                 iconName: "target",
@@ -68,7 +77,6 @@ struct ManhuntHunterManagementView: View {
                                 .font(.system(size: 13, weight: .black, design: .rounded))
                                 .foregroundColor(AppColors.cartoonInk.opacity(0.62))
                         }
-                        .padding(.top, AppSpacing.md)
                         
                         // Hunters Section
                         if !currentHunters.isEmpty {
@@ -139,17 +147,7 @@ struct ManhuntHunterManagementView: View {
                 .safeAreaPadding(.bottom, AppSpacing.lg)
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    CartoonSheetToolbarButton(
-                        title: "Done",
-                        systemImage: "checkmark",
-                        style: .primary,
-                        accent: AppColors.hunterPrimary,
-                        action: { dismiss() }
-                    )
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
         }
     }
     

@@ -37,9 +37,25 @@ service cloud.firestore {
     // may change roles/settings/state, but they must not add, drop, or
     // resurrect roster entries. New joins/leaves go through their own
     // transactions below.
+    function hostStateTransitionIsAllowed() {
+      let before = resource.data.gameState;
+      let after = request.resource.data.gameState;
+      return before == after
+        || (before == 'lobby' && (after == 'active' || after == 'flagPlacement'))
+        // Host leaving closes the lobby for everyone (`leaveSession`).
+        || (before == 'lobby' && after == 'ended'
+          && request.resource.data.get('endReason', null) == 'hostLeft')
+        || (before == 'flagPlacement' && (after == 'active' || after == 'ended'))
+        || (before == 'active' && after == 'ended')
+        || (before == 'ended' && after == 'lobby');
+    }
+
     function hostUpdateIsAllowed() {
-      return resource.data.gameState != 'lobby'
-        || request.resource.data.playerIds == resource.data.playerIds;
+      return hostStateTransitionIsAllowed()
+        && (
+          resource.data.gameState != 'lobby'
+          || request.resource.data.playerIds == resource.data.playerIds
+        );
     }
 
     function isMember() {
@@ -203,6 +219,29 @@ service cloud.firestore {
         && request.resource.data.compassLastUsedAtByPlayerId[pulse.usedByPlayerId] == pulse.usedAt;
     }
 
+    // A connected member taking over from a host who has dropped out. Only
+    // the host fields may change, the caller can only claim the seat for a
+    // player they own, and the old host's last check-in must be stale. The
+    // caller passes that host's roster position because rules can't search
+    // `players`. The client waits 120 seconds; 90 allows for clock drift.
+    function memberHostHandover() {
+      let current = resource.data;
+      let next = request.resource.data;
+      let oldHost = current.players[next.hostHandover.fromIndex];
+      return isMember()
+        && current.gameState == 'active'
+        && next.diff(current).affectedKeys()
+            .hasOnly(['hostId', 'hostAuthUid', 'hostPlayerId', 'hostHandover'])
+        && next.hostHandover.keys().hasOnly(['fromIndex'])
+        && next.hostId == request.auth.uid
+        && next.hostAuthUid == request.auth.uid
+        && next.hostPlayerId != current.hostPlayerId
+        && next.hostPlayerId in current.playerIds
+        && current.playerAuthByPlayerId[next.hostPlayerId] == request.auth.uid
+        && oldHost.id == current.hostPlayerId
+        && request.time.toMillis() - oldHost.lastUpdated * 1000 > 90000;
+    }
+
     match /sessions/{sessionId} {
       allow get: if isHost() || isMember() || hasJoinCodeLookup();
       allow list: if false;
@@ -214,7 +253,8 @@ service cloud.firestore {
         || authenticatedSelfLeave()
         || existingMemberPresenceUpdate()
         || memberManhuntCatchUpdate()
-        || existingMemberCompassOnlyUpdate();
+        || existingMemberCompassOnlyUpdate()
+        || memberHostHandover();
 
       allow delete: if isHost();
     }
@@ -230,7 +270,13 @@ service cloud.firestore {
         && request.resource.data.sessionId is string
         && request.resource.data.gameType is string;
 
-      allow update, delete: if signedIn() && resource.data.hostId == request.auth.uid;
+      allow update: if signedIn() && resource.data.hostId == request.auth.uid;
+      // After a handover the join code still names the original host, so the
+      // session's current host can also clean it up.
+      allow delete: if signedIn() && (
+        resource.data.hostId == request.auth.uid
+        || get(/databases/$(database)/documents/sessions/$(resource.data.sessionId)).data.hostAuthUid == request.auth.uid
+      );
     }
 
     match /{document=**} {

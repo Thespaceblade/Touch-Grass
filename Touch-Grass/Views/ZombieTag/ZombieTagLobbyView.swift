@@ -695,7 +695,7 @@ struct ZombieTagLobbyView: View {
                            let session = viewModel.gameService.session,
                            session.isDeviceHost(currentPlayer) {
 	                            Button(action: {
-	                                // Simply call setHunter - it handles toggling the role (works for zombie tag too)
+	                                // In Zombie Tag, setHunter toggles between zombie and human
 	                                viewModel.gameService.setHunter(playerId: player.id)
 	                            }) {
 	                                CartoonLobbyIconButtonLabel(systemName: "arrow.left.arrow.right")
@@ -896,9 +896,10 @@ struct ZombieTagLobbyView: View {
                             let playerCount = session.players.count
                             let minimumPlayers = session.gameType.minimumPlayers
                             let hasMinimumPlayers = playerCount >= minimumPlayers
-                            // Check if there's at least one zombie
-                            let hasZombie = session.players.contains { $0.role == .zombie }
-                            let isEnabled = locationReady && isHost && hasMinimumPlayers && hasZombie && !viewModel.isBeginningGame
+                            // Zombies are picked at random unless the host chose some,
+                            // but someone has to start as a human.
+                            let hasHuman = session.players.contains { $0.role != .zombie }
+                            let isEnabled = locationReady && isHost && hasMinimumPlayers && hasHuman && !viewModel.isBeginningGame
                             
                             Button(action: {
                                 if isEnabled {

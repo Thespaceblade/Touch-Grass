@@ -255,6 +255,71 @@ final class FirestoreService: ObservableObject {
         try await sessionRef.setData(data, merge: true)
     }
 
+    func updateSession(_ session: GameSession, requiringCurrentGameState requiredState: GameState) async throws {
+        let sessionRef = db.collection("sessions").document(session.id)
+        let data = try sessionToDictionary(session)
+
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            db.runTransaction({ [self] transaction, errorPointer -> Any? in
+                let snapshot: DocumentSnapshot
+                do {
+                    snapshot = try transaction.getDocument(sessionRef)
+                } catch let fetchError as NSError {
+                    errorPointer?.pointee = fetchError
+                    return nil
+                }
+
+                guard snapshot.exists, let raw = snapshot.data() else {
+                    errorPointer?.pointee = NSError(
+                        domain: "FirestoreService",
+                        code: -70,
+                        userInfo: [
+                            NSLocalizedDescriptionKey: "Session document not found for guarded update",
+                            "updateSessionPrecondition": "sessionMissing"
+                        ]
+                    )
+                    return nil
+                }
+
+                let currentSession: GameSession
+                do {
+                    currentSession = try self.dictionaryToSession(raw, id: snapshot.documentID)
+                } catch {
+                    errorPointer?.pointee = NSError(
+                        domain: "FirestoreService",
+                        code: -71,
+                        userInfo: [
+                            NSLocalizedDescriptionKey: "Session data could not be read for guarded update",
+                            "updateSessionPrecondition": "decodeFailed"
+                        ]
+                    )
+                    return nil
+                }
+
+                guard currentSession.gameState == requiredState else {
+                    errorPointer?.pointee = NSError(
+                        domain: "FirestoreService",
+                        code: -72,
+                        userInfo: [
+                            NSLocalizedDescriptionKey: "Session state changed before guarded update",
+                            "updateSessionPrecondition": "wrongState"
+                        ]
+                    )
+                    return nil
+                }
+
+                transaction.setData(data, forDocument: sessionRef, merge: true)
+                return true
+            }) { _, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume()
+                }
+            }
+        }
+    }
+
     // MARK: - Join Session
 
     enum JoinSessionError: LocalizedError {
@@ -1041,6 +1106,48 @@ final class FirestoreService: ObservableObject {
         }
     }
 
+    // MARK: - Zombie Tag
+
+    /// Records an infection or a zone elimination. Sends only the roster (and
+    /// first-tagged player), because rules reject wider writes from anyone but
+    /// the host, and applies it to the server's copy so nothing newer is lost.
+    func commitZombieTagEvent(
+        _ event: ZombieTagRules.Event,
+        sessionId: String,
+        callerPlayerId: String,
+        targetPlayerId: String
+    ) async throws {
+        let sessionRef = db.collection("sessions").document(sessionId)
+
+        _ = try await db.runTransaction { [self] transaction, errorPointer -> Any? in
+            do {
+                let snapshot = try transaction.getDocument(sessionRef)
+                guard snapshot.exists, let raw = snapshot.data() else {
+                    throw ZombieTagRules.RuleError.notActive
+                }
+
+                var session = try self.dictionaryToSession(raw, id: sessionId)
+                guard try ZombieTagRules.apply(
+                    event,
+                    callerId: callerPlayerId,
+                    targetId: targetPlayerId,
+                    to: &session
+                ) else { return nil }
+
+                var updates: [String: Any] = [
+                    "players": try self.encodeToFirestoreValue(session.players)
+                ]
+                if let firstTagged = session.firstTaggedPlayerId {
+                    updates["firstTaggedPlayerId"] = firstTagged
+                }
+                transaction.updateData(updates, forDocument: sessionRef)
+            } catch {
+                errorPointer?.pointee = error as NSError
+            }
+            return nil
+        }
+    }
+
     // MARK: - Presence Heartbeat
 
     enum PlayerPresenceError: LocalizedError {
@@ -1143,6 +1250,58 @@ final class FirestoreService: ObservableObject {
         }
     }
     
+    // MARK: - Host Handover
+
+    /// Takes over as host when the current host has dropped out.
+    ///
+    /// Re-checks the decision against the server's copy, so a device whose own
+    /// connection dropped can't take the seat from a healthy host, and only
+    /// one of two simultaneous claims goes through.
+    /// Returns `false` when the server says no handover is needed.
+    @discardableResult
+    func claimHost(sessionId: String, playerId: String) async throws -> Bool {
+        let sessionRef = db.collection("sessions").document(sessionId)
+
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, Error>) in
+            db.runTransaction({ [self] transaction, errorPointer -> Any? in
+                do {
+                    let snapshot = try transaction.getDocument(sessionRef)
+                    guard snapshot.exists, let raw = snapshot.data() else { return false }
+
+                    var session = try self.dictionaryToSession(raw, id: sessionId)
+                    guard let successor = HostHandover.successor(in: session),
+                          successor.id == playerId,
+                          let hostIndex = session.players.firstIndex(where: { $0.id == session.hostPlayerId }) else {
+                        return false
+                    }
+
+                    session.assignHost(to: successor)
+                    transaction.updateData(
+                        [
+                            "hostPlayerId": session.hostPlayerId,
+                            "hostAuthUid": session.hostAuthUid,
+                            "hostId": session.hostId,
+                            // Rules can't search the roster, so point them at
+                            // the old host's row to confirm it has gone quiet.
+                            "hostHandover": ["fromIndex": hostIndex]
+                        ],
+                        forDocument: sessionRef
+                    )
+                    return true
+                } catch {
+                    errorPointer?.pointee = error as NSError
+                    return nil
+                }
+            }) { value, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: value as? Bool ?? false)
+                }
+            }
+        }
+    }
+
     // MARK: - Listen to Session Changes
     
     func listenToSession(

@@ -19,7 +19,8 @@ struct ZombieTagRoleManagementView: View {
     }
     
     private var currentHumans: [Player] {
-        session.players.filter { $0.role == .human }
+        // Lobby players hold a placeholder role until the game starts.
+        session.players.filter { $0.role != .zombie }
     }
     
     var body: some View {
@@ -33,6 +34,15 @@ struct ZombieTagRoleManagementView: View {
                 
                 ScrollView {
                     VStack(spacing: AppSpacing.lg) {
+                        CartoonSheetActionRow(
+                            title: "Done",
+                            systemImage: "checkmark",
+                            style: .primary,
+                            accent: AppColors.zombiePrimary,
+                            action: { dismiss() }
+                        )
+                        .padding(.top, AppSpacing.sm)
+
                         CartoonConfigurationHero(
                             iconName: "figure.walk.motion",
                             title: "Manage Zombies",
@@ -40,7 +50,6 @@ struct ZombieTagRoleManagementView: View {
                             badge: "Target: \(session.hunterCount) zombie\(session.hunterCount == 1 ? "" : "s")",
                             accent: AppColors.zombiePrimary
                         )
-                        .padding(.top, AppSpacing.md)
                         
                         roleMatchupCard
                         
@@ -91,7 +100,11 @@ struct ZombieTagRoleManagementView: View {
                                     .foregroundColor(AppColors.cartoonInk.opacity(0.68))
                             }
                             
-                            if currentZombies.count != session.hunterCount {
+                            if currentZombies.isEmpty {
+                                Text("No zombies picked. \(session.hunterCount) will be chosen at random when the game starts.")
+                                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                                    .foregroundColor(AppColors.cartoonInk.opacity(0.72))
+                            } else if currentZombies.count != session.hunterCount {
                                 HStack(spacing: AppSpacing.xs) {
                                     Image(systemName: "exclamationmark.triangle.fill")
                                         .foregroundColor(AppColors.warning)
@@ -113,17 +126,7 @@ struct ZombieTagRoleManagementView: View {
                 .safeAreaPadding(.bottom, AppSpacing.lg)
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    CartoonSheetToolbarButton(
-                        title: "Done",
-                        systemImage: "checkmark",
-                        style: .primary,
-                        accent: AppColors.zombiePrimary,
-                        action: { dismiss() }
-                    )
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
         }
     }
     
