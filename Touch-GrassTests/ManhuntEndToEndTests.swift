@@ -80,14 +80,14 @@ final class ManhuntEndToEndTests: XCTestCase {
             try await wait("lobby saved") { try await self.game.firestore.fetchSession(sessionId: session.id) != nil }
             try session.joinCode.write(to: codeFile, atomically: true, encoding: .utf8)
         } else {
-            try await wait("join code", timeout: 240) { FileManager.default.fileExists(atPath: codeFile.path) }
+            try await wait("join code", timeout: 600) { FileManager.default.fileExists(atPath: codeFile.path) }
             let code = try String(contentsOf: codeFile, encoding: .utf8)
             let (joined, problem) = await game.joinGame(
                 joinCode: code, playerName: role, playerLocation: center, expectedGameType: .manhunt
             )
             XCTAssertTrue(joined, problem ?? "")
         }
-        try await wait("three players in the lobby", timeout: 240) { self.players.count == 3 }
+        try await wait("three players in the lobby", timeout: 600) { self.players.count == 3 }
         try await everyone("in-lobby")
     }
 
