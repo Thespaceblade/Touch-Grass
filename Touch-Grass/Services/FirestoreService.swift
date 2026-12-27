@@ -1208,6 +1208,58 @@ final class FirestoreService: ObservableObject {
         }
     }
     
+    // MARK: - Host Handover
+
+    /// Takes over as host when the current host has dropped out.
+    ///
+    /// Re-checks the decision against the server's copy, so a device whose own
+    /// connection dropped can't take the seat from a healthy host, and only
+    /// one of two simultaneous claims goes through.
+    /// Returns `false` when the server says no handover is needed.
+    @discardableResult
+    func claimHost(sessionId: String, playerId: String) async throws -> Bool {
+        let sessionRef = db.collection("sessions").document(sessionId)
+
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, Error>) in
+            db.runTransaction({ [self] transaction, errorPointer -> Any? in
+                do {
+                    let snapshot = try transaction.getDocument(sessionRef)
+                    guard snapshot.exists, let raw = snapshot.data() else { return false }
+
+                    var session = try self.dictionaryToSession(raw, id: sessionId)
+                    guard let successor = HostHandover.successor(in: session),
+                          successor.id == playerId,
+                          let hostIndex = session.players.firstIndex(where: { $0.id == session.hostPlayerId }) else {
+                        return false
+                    }
+
+                    session.assignHost(to: successor)
+                    transaction.updateData(
+                        [
+                            "hostPlayerId": session.hostPlayerId,
+                            "hostAuthUid": session.hostAuthUid,
+                            "hostId": session.hostId,
+                            // Rules can't search the roster, so point them at
+                            // the old host's row to confirm it has gone quiet.
+                            "hostHandover": ["fromIndex": hostIndex]
+                        ],
+                        forDocument: sessionRef
+                    )
+                    return true
+                } catch {
+                    errorPointer?.pointee = error as NSError
+                    return nil
+                }
+            }) { value, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: value as? Bool ?? false)
+                }
+            }
+        }
+    }
+
     // MARK: - Listen to Session Changes
     
     func listenToSession(

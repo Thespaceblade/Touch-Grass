@@ -371,3 +371,97 @@ describe("Host game-state transitions", () => {
     );
   });
 });
+
+describe("Host handover", () => {
+  const now = () => Date.now() / 1000;
+
+  async function seed(id, { hostSeen, hostIndex = 0, gameState = "active" }) {
+    const host = { ...player("host-player", "host-auth", "hider"), lastUpdated: now() - hostSeen };
+    const guest = player("guest-player", "guest-auth", "hunter");
+    const other = player("other-player", "other-auth", "hider");
+    const players = [guest, other];
+    players.splice(hostIndex, 0, host);
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await db.doc(`sessions/${id}`).set(sessionBase({ id, gameState, ...roster(players) }));
+      await db.doc("joinCodes/123456").set({
+        hostId: "host-auth",
+        joinCode: "123456",
+        sessionId: id,
+        gameType: "manhunt",
+      });
+    });
+  }
+
+  function claim(id, { auth = "guest-auth", playerId = "guest-player", uid = auth, fromIndex = 0, extra = {} } = {}) {
+    return testEnv.authenticatedContext(auth).firestore().doc(`sessions/${id}`).update({
+      hostPlayerId: playerId,
+      hostAuthUid: uid,
+      hostId: uid,
+      hostHandover: { fromIndex },
+      ...extra,
+    });
+  }
+
+  it("lets a member take over from a silent host and end the game", async () => {
+    await seed("handover-1", { hostSeen: 130 });
+    await assertSucceeds(claim("handover-1"));
+
+    const db = testEnv.authenticatedContext("guest-auth").firestore();
+    await assertSucceeds(db.doc("sessions/handover-1").update({ gameState: "ended", endReason: "completed" }));
+
+    const batch = db.batch();
+    batch.delete(db.doc("sessions/handover-1"));
+    batch.delete(db.doc("joinCodes/123456"));
+    await assertSucceeds(batch.commit());
+  });
+
+  it("stops the old host writing after a handover", async () => {
+    await seed("handover-2", { hostSeen: 130 });
+    await assertSucceeds(claim("handover-2"));
+    const db = testEnv.authenticatedContext("host-auth").firestore();
+    await assertFails(db.doc("sessions/handover-2").update({ gameState: "ended" }));
+  });
+
+  it("allows only one of two claims", async () => {
+    await seed("handover-3", { hostSeen: 130 });
+    await assertSucceeds(claim("handover-3"));
+    await assertFails(claim("handover-3", { auth: "other-auth", playerId: "other-player" }));
+  });
+
+  it("works when the host is not first in the roster", async () => {
+    await seed("handover-4", { hostSeen: 130, hostIndex: 2 });
+    await assertSucceeds(claim("handover-4", { fromIndex: 2 }));
+  });
+
+  it("denies a takeover while the host is connected", async () => {
+    await seed("handover-5", { hostSeen: 20 });
+    await assertFails(claim("handover-5"));
+  });
+
+  it("denies pointing at another player's stale row", async () => {
+    await seed("handover-6", { hostSeen: 20 });
+    await assertFails(claim("handover-6", { fromIndex: 1 }));
+  });
+
+  it("denies claiming the seat for someone else", async () => {
+    await seed("handover-7", { hostSeen: 130 });
+    await assertFails(claim("handover-7", { playerId: "other-player" }));
+    await assertFails(claim("handover-7", { playerId: "other-player", uid: "other-auth" }));
+  });
+
+  it("denies outsiders", async () => {
+    await seed("handover-8", { hostSeen: 130 });
+    await assertFails(claim("handover-8", { auth: "stranger" }));
+  });
+
+  it("denies changing anything else in the same write", async () => {
+    await seed("handover-9", { hostSeen: 130 });
+    await assertFails(claim("handover-9", { extra: { gameState: "ended" } }));
+  });
+
+  it("denies a takeover in the lobby", async () => {
+    await seed("handover-10", { hostSeen: 130, gameState: "lobby" });
+    await assertFails(claim("handover-10"));
+  });
+});

@@ -522,6 +522,107 @@ final class ManhuntRulesTests: XCTestCase {
         XCTAssertTrue(player(withId: staleId)?.isAlive ?? false, "Stale lastUpdated must not auto-eliminate Manhunt hiders")
     }
 
+    // MARK: - Host handover
+
+    /// Sets how long ago each player last checked in.
+    private func setLastSeen(_ secondsAgo: [String: TimeInterval]) {
+        guard var session = gameService.session else {
+            XCTFail("No session")
+            return
+        }
+        for index in session.players.indices {
+            let ago = secondsAgo[session.players[index].id] ?? 0
+            session.players[index].lastUpdated = Date().addingTimeInterval(-ago)
+        }
+        gameService.session = session
+    }
+
+    func testNextConnectedPlayerTakesOverFromSilentHost() {
+        let (hostId, hiderIds) = makeLobby()
+        beginActiveMatch()
+        setLastSeen([hostId: 130])
+        setCurrentPlayer(id: hiderIds[0])
+
+        gameService.testing_checkForDisconnectedPlayers()
+
+        XCTAssertEqual(gameService.session?.hostPlayerId, hiderIds[0])
+        XCTAssertEqual(gameService.session?.hostAuthUid, player(withId: hiderIds[0])?.authUserId)
+        XCTAssertEqual(gameService.session?.hostId, player(withId: hiderIds[0])?.authUserId)
+        XCTAssertTrue(gameService.isCurrentPlayerSessionHost())
+    }
+
+    func testOnlyTheNextPlayerInLineTakesOver() {
+        let (hostId, hiderIds) = makeLobby()
+        beginActiveMatch()
+        setLastSeen([hostId: 130])
+        setCurrentPlayer(id: hiderIds[1])
+
+        gameService.testing_checkForDisconnectedPlayers()
+
+        XCTAssertEqual(gameService.session?.hostPlayerId, hostId)
+    }
+
+    func testHostKeepsSeatDuringShortDropout() {
+        let (hostId, hiderIds) = makeLobby()
+        beginActiveMatch()
+        setLastSeen([hostId: 100])
+        setCurrentPlayer(id: hiderIds[0])
+
+        gameService.testing_checkForDisconnectedPlayers()
+
+        XCTAssertEqual(gameService.session?.hostPlayerId, hostId)
+    }
+
+    func testHandoverSkipsDisconnectedAndPrefersPlayersStillInPlay() {
+        let (hostId, hiderIds) = makeLobby(extraPlayerNames: ["Offline", "Caught", "Playing"])
+        beginActiveMatch()
+        setLastSeen([hostId: 130, hiderIds[0]: 90])
+        guard var session = gameService.session,
+              let caught = session.players.firstIndex(where: { $0.id == hiderIds[1] }) else {
+            XCTFail("No session")
+            return
+        }
+        session.players[caught].isAlive = false
+        XCTAssertEqual(HostHandover.successor(in: session)?.id, hiderIds[2])
+
+        session.players.removeAll { $0.id == hiderIds[2] }
+        XCTAssertEqual(HostHandover.successor(in: session)?.id, hiderIds[1])
+
+        session.players.removeAll { $0.id == hiderIds[1] }
+        XCTAssertNil(HostHandover.successor(in: session), "Nobody connected can take over")
+    }
+
+    func testNewHostStartsClockWhenHostDroppedDuringCountdown() {
+        let (hostId, hiderIds) = makeLobby()
+        beginActiveMatch(startTimer: false)
+        setCurrentPlayer(id: hiderIds[0])
+        gameService.startGameTimer()
+        XCTAssertGreaterThan(gameService.session?.bubble?.startTime ?? .distantPast, Date())
+
+        setLastSeen([hostId: 130])
+        setCurrentPlayer(id: hiderIds[0])
+        gameService.testing_checkForDisconnectedPlayers()
+
+        XCTAssertLessThanOrEqual(gameService.session?.bubble?.startTime ?? .distantFuture, Date())
+    }
+
+    func testNewHostEndsMatchThatRanOutOfTime() {
+        let (hostId, hiderIds) = makeLobby(bubble: defaultBubble(duration: 60))
+        beginActiveMatch()
+        setLastSeen([hostId: 130])
+        guard var session = gameService.session else {
+            XCTFail("No session")
+            return
+        }
+        session.bubble?.startTime = Date().addingTimeInterval(-90)
+        gameService.session = session
+        setCurrentPlayer(id: hiderIds[0])
+
+        gameService.testing_checkForDisconnectedPlayers()
+
+        XCTAssertTrue(gameService.shouldEndGame || gameService.gameState == .ended)
+    }
+
     func testPresenceHeartbeatRefreshesLocalLastUpdated() {
         let (_, hiderIds) = makeLobby(extraPlayerNames: ["Hider A"])
         beginActiveMatch()

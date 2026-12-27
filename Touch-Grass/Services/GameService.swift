@@ -116,6 +116,13 @@ final class GameService: ObservableObject {
     /// location sync) doesn't look offline to the rest of the lobby.
     private var presenceHeartbeatTimer: Timer?
     private let presenceHeartbeatInterval: TimeInterval = 15.0
+
+    // Host handover
+    private var isClaimingHost = false
+    private var lastHostClaimAt: Date = .distantPast
+    /// Set when this device's countdown finishes while someone else is host,
+    /// so it can start the match clock if it takes over before the host did.
+    private var finishedCountdown: (sessionId: String, gameNumber: Int)?
     
     private func print(_ message: String) {
         if message.hasPrefix("❌") {
@@ -1559,6 +1566,7 @@ final class GameService: ObservableObject {
         guard isCurrentPlayerSessionHost() else {
             // The host owns the authoritative timer/zone write. Other players still
             // start their local rule timer and receive the synced bubble via listener.
+            finishedCountdown = (session.id, session.gameNumber)
             startUpdateTimer()
             print("⏱️ Non-host countdown complete; waiting for host timer sync")
             return
@@ -2523,8 +2531,69 @@ final class GameService: ObservableObject {
         }
     }
     
+    // MARK: - Host Handover
+
+    /// Take over as host if the host has dropped out and this device is next
+    /// in line. The new host reaches every device through the session listener.
+    private func claimHostIfNeeded(session: GameSession, now: Date) {
+        guard let playerId = currentPlayer?.id,
+              let successor = HostHandover.successor(in: session, now: now),
+              successor.id == playerId,
+              !isClaimingHost,
+              now.timeIntervalSince(lastHostClaimAt) >= HostHandover.retryInterval else {
+            return
+        }
+
+        lastHostClaimAt = now
+
+        if isRunningUnitTests {
+            var updated = session
+            updated.assignHost(to: successor)
+            self.session = updated
+            handleHostChange(from: session.hostPlayerId, in: updated)
+            return
+        }
+
+        isClaimingHost = true
+        Task { @MainActor in
+            defer { isClaimingHost = false }
+            do {
+                let claimed = try await firestoreService.claimHost(sessionId: session.id, playerId: playerId)
+                print(claimed ? "👑 Took over as host" : "👑 Host handover not needed")
+            } catch {
+                print("❌ Host handover failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// React to the host seat moving to another player mid-game.
+    private func handleHostChange(from previousHostId: String, in session: GameSession) {
+        guard session.gameState == .active,
+              session.hostPlayerId != previousHostId else { return }
+
+        guard isCurrentPlayerSessionHost() else {
+            let name = session.players.first(where: { $0.id == session.hostPlayerId })?.displayName ?? "Another player"
+            announcementManager.post("\(name) is the host now.", type: .general)
+            return
+        }
+
+        announcementManager.post("The host dropped out. You're the host now.", type: .general)
+        awaitingServerGameEnd = false
+
+        // The old host may have dropped before starting the match clock.
+        if let bubble = session.bubble,
+           bubble.startTime > Date(),
+           let finishedCountdown,
+           finishedCountdown == (session.id, session.gameNumber) {
+            startGameTimer()
+        }
+
+        // End the match now if it already finished while nobody was hosting.
+        checkGameOver()
+    }
+
     // Check for players who lost location (disconnected for > 30 seconds)
-    // Also handles reconnection and host migration
+    // Also handles reconnection and host handover
     private func checkForDisconnectedPlayers(session: GameSession) {
         var session = session
         let now = Date()
@@ -2625,53 +2694,17 @@ final class GameService: ObservableObject {
             }
         }
         
-        // Check for host migration (if host disconnected beyond reconnection window)
-        if let hostIndex = session.players.firstIndex(where: { $0.id == session.hostPlayerId }) {
-            let host = session.players[hostIndex]
-            let timeSinceHostUpdate = now.timeIntervalSince(host.lastUpdated)
-            
-            // If host disconnected for too long, migrate to another player
-            if timeSinceHostUpdate > reconnectionWindow {
-                // Find a new host (prefer alive players, then any player)
-                if let newHost = session.players.first(where: { $0.id != session.hostPlayerId && $0.isAlive }) {
-                    print("👑 Host migration: \(host.displayName) disconnected, migrating to \(newHost.displayName)")
-                    session.hostPlayerId = newHost.id
-                    session.hostAuthUid = newHost.authUserId
-                    session.hostId = newHost.authUserId
-                    sessionNeedsUpdate = true
-                    
-                    // Notify all players (via network error message that will be displayed)
-                    if currentPlayer?.id == newHost.id {
-                        networkError = "You are now the host (previous host disconnected)"
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
-                            self?.networkError = nil
-                        }
-                    }
-                } else if let anyPlayer = session.players.first(where: { $0.id != session.hostPlayerId }) {
-                    // Fallback: assign to any player if no alive players available
-                    print("👑 Host migration: No alive players, assigning to \(anyPlayer.displayName)")
-                    session.hostPlayerId = anyPlayer.id
-                    session.hostAuthUid = anyPlayer.authUserId
-                    session.hostId = anyPlayer.authUserId
-                    sessionNeedsUpdate = true
-                } else {
-                    // No other players - end the game
-                    print("⚠️ Host disconnected and no other players - ending game")
-                    signalGameOverDetected()
-                    return
-                }
-            }
-        }
-        
-        // Update session if host migrated or flag player left
+        claimHostIfNeeded(session: session, now: now)
+
+        // Update session if a flag player left
         if sessionNeedsUpdate {
             self.session = session
             Task {
                 do {
                     try await firestoreService.updateSession(session)
-                    print("✅ Session updated after host migration/flag player cleanup")
+                    print("✅ Session updated after flag player cleanup")
                 } catch {
-                    print("❌ Error updating session after host migration/flag player cleanup: \(error)")
+                    print("❌ Error updating session after flag player cleanup: \(error)")
                 }
             }
         }
@@ -4922,7 +4955,8 @@ final class GameService: ObservableObject {
     }
 
     /// Push a heartbeat write for the local player. Only writes when the
-    /// player is alive, the match is active, and remote sync is ready.
+    /// player is alive (or hosting), the match is active, and remote sync
+    /// is ready.
     /// Uses the dedicated `commitPlayerPresence` path so security rules
     /// can permit it as a self-only `lastUpdated` bump even after the
     /// member presence rule is tightened.
@@ -4931,7 +4965,8 @@ final class GameService: ObservableObject {
               session.gameState == .active,
               session.gameType == .manhunt || session.gameType == .zombieTag,
               let player = currentPlayer,
-              player.isAlive,
+              // A caught host still runs the match, so it keeps checking in.
+              player.isAlive || session.isDeviceHost(player),
               remoteReadySessionId == session.id else {
             return
         }
@@ -5275,6 +5310,7 @@ final class GameService: ObservableObject {
                 }
                 
                 let previousGameState = self.gameState
+                let previousHostId = self.session?.id == session.id ? self.session?.hostPlayerId : nil
                 
                 if let previousSession = self.session {
                     if previousSession.gameNumber > session.gameNumber {
@@ -5351,6 +5387,10 @@ final class GameService: ObservableObject {
                     // Player not found in session - they may have been removed
                     // Check if we can reconnect
                     self.print("⚠️ Current player \(playerId) not found in session - may need to rejoin")
+                }
+
+                if let previousHostId {
+                    self.handleHostChange(from: previousHostId, in: session)
                 }
 
                 // Post a skinned announcement pill (prey / other-predator)
