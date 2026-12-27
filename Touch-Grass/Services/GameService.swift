@@ -545,7 +545,8 @@ final class GameService: ObservableObject {
         // Duration can be infinite (no time limit) for any game type
         // For CTF: both duration and shrinkInterval are infinite (no shrinking, no time limit)
         // For other games with infinite duration: shrinkInterval is still finite (zones still shrink)
-        if bubble.duration.isInfinite {
+        // Settings screens pass the sentinel; it only becomes `.infinity` after a decode.
+        if bubble.duration >= Bubble.infiniteSentinel {
             // Infinite duration means no time limit - zones can still shrink
             // Only CTF requires shrinkInterval to also be infinite (no shrinking)
             // For Manhunt/ZombieTag with infinite duration, shrinkInterval should be finite
@@ -604,7 +605,7 @@ final class GameService: ObservableObject {
             #if DEBUG
             guard hunterCount >= 0 else { return }
             #else
-            guard hunterCount >= 1 else { return }
+            guard hunterCount >= 1 || session.gameType == .captureTheFlag else { return }
             #endif
             guard hunterCount <= session.players.count else {
                 print("❌ Invalid hunter count: \(hunterCount) (must be <= \(session.players.count) players)")
