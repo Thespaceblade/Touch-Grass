@@ -26,6 +26,7 @@ final class ManhuntEndToEndTests: XCTestCase {
         let uid: String
         let location = LocationService()
         let game: GameService
+        private let db: Firestore
 
         /// A separate Firebase app per player, so each has its own account and connection.
         init(name: String) async throws {
@@ -44,6 +45,7 @@ final class ManhuntEndToEndTests: XCTestCase {
             settings.isSSLEnabled = false
             settings.cacheSettings = MemoryCacheSettings()
             db.settings = settings
+            self.db = db
 
             game = GameService(
                 locationService: location,
@@ -61,6 +63,16 @@ final class ManhuntEndToEndTests: XCTestCase {
             players.filter { $0.role == .hider && $0.isAlive }.sorted { $0.id < $1.id }
         }
 
+        /// Any answer from the server counts, including a refusal.
+        func reachesServer() async -> Bool {
+            do {
+                _ = try await db.collection("joinCodes").document("WARMUP").getDocument(source: .server)
+                return true
+            } catch {
+                return (error as NSError).code == FirestoreErrorCode.permissionDenied.rawValue
+            }
+        }
+
         func move(to coordinate: CLLocationCoordinate2D) {
             location.coordinate = coordinate
             game.updatePlayerLocation(coordinate)
@@ -76,10 +88,16 @@ final class ManhuntEndToEndTests: XCTestCase {
             throw XCTSkip("Run Scripts/e2e.sh")
         }
         continueAfterFailure = false
+        Firestore.enableLogging(true)
         for name in ["host", "guest1", "guest2"] {
             phones.append(try await Phone(name: name))
         }
         XCTAssertEqual(Set(phones.map(\.uid)).count, 3, "Three separate accounts")
+
+        // A cold CI simulator can take a while to open its first connection.
+        for phone in phones {
+            try await wait("\(phone.name) connected", timeout: 240) { await phone.reachesServer() }
+        }
 
         try await gather()
 
@@ -240,7 +258,11 @@ final class ManhuntEndToEndTests: XCTestCase {
     ) async throws {
         let start = Date()
         while true {
-            if try await condition() { break }
+            do {
+                if try await condition() { break }
+            } catch {
+                log("  retrying \(what): \(error.localizedDescription)")
+            }
             guard Date().timeIntervalSince(start) < timeout else {
                 for phone in phones {
                     let roster = phone.players.map { "\($0.displayName):\($0.role.rawValue):\($0.isAlive ? "in" : "out")" }.joined(separator: " ")
