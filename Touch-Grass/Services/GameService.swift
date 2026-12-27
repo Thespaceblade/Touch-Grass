@@ -135,10 +135,8 @@ final class GameService: ObservableObject {
     // Prevent listener from overwriting our local updates
     private var isUpdatingSession: Bool = false
     private var isRunningUnitTests: Bool {
-        #if DEBUG
-        // End-to-end tests run under XCTest but need the real server path.
-        if EndToEndTesting.isActive { return false }
-        #endif
+        // A test that brings its own server connection wants the real server path.
+        if usesInjectedServer { return false }
         return ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil ||
         NSClassFromString("XCTestCase") != nil ||
         NSClassFromString("XCTest.XCTestCase") != nil
@@ -227,9 +225,29 @@ final class GameService: ObservableObject {
         case danger
     }
     
+    private let usesInjectedServer: Bool
+    private let injectedDeviceId: String?
+
+    private var guestDeviceId: String {
+        injectedDeviceId ?? AuthService.shared.guestDeviceId
+    }
+
     init(locationService: LocationService) {
         self.locationService = locationService
+        usesInjectedServer = false
+        injectedDeviceId = nil
     }
+
+    #if DEBUG
+    /// One of several players in the same process, each with their own server
+    /// connection and device id. Used by the end-to-end test.
+    init(locationService: LocationService, firestoreService: FirestoreService, deviceId: String) {
+        self.locationService = locationService
+        usesInjectedServer = true
+        injectedDeviceId = deviceId
+        _firestoreService = firestoreService
+    }
+    #endif
 
     // MARK: - Post-game profile / achievements
 
@@ -464,7 +482,7 @@ final class GameService: ObservableObject {
         }
         
         let authUid = playerId ?? AuthService.shared.currentUserIdForLocalOperation()
-        let guestDeviceId = AuthService.shared.guestDeviceId
+        let guestDeviceId = self.guestDeviceId
         let host = Player(
             id: guestDeviceId,
             displayName: sanitizedName.isEmpty ? profileService.displayName : sanitizedName,
@@ -2072,7 +2090,7 @@ final class GameService: ObservableObject {
             let profileService = ProfileService.shared
             
             let authUid = playerId ?? currentPlayer?.authUserId ?? AuthService.shared.currentUserIdForLocalOperation()
-            let joiningPlayerId = AuthService.shared.guestDeviceId
+            let joiningPlayerId = guestDeviceId
             
             let wasAlreadyInRoster = session.players.contains { $0.id == joiningPlayerId }
             if wasAlreadyInRoster {

@@ -2,9 +2,9 @@
 //  ManhuntEndToEndTests.swift
 //  Touch-GrassTests
 //
-//  Three simulators play Manhunt through the real app code, a Firebase
-//  emulator and the real security rules. Scripts/e2e.sh runs one copy of this
-//  test on each. Skipped in ordinary test runs.
+//  Three players, each with their own sign-in and server connection, play
+//  Manhunt through the real app code, a Firebase emulator and the real
+//  security rules. Run with Scripts/e2e.sh. Skipped in ordinary test runs.
 //
 //  Bluetooth can't run in a simulator, so the hunter's tag starts from the
 //  moment the target's phone confirms it.
@@ -12,38 +12,74 @@
 
 import CoreLocation
 import FirebaseAuth
+import FirebaseCore
+import FirebaseFirestore
 import XCTest
 @testable import Touch_Grass
 
 #if DEBUG
 @MainActor
 final class ManhuntEndToEndTests: XCTestCase {
-    private static let roles = ["host", "guest1", "guest2"]
-    private let center = CLLocationCoordinate2D(latitude: 37.7749, longitude: -122.4194)
-    private var game: GameService!
-    private var location: LocationService!
-    private var role = ""
-    private var folder = URL(fileURLWithPath: "/tmp")
+    @MainActor
+    private final class Phone {
+        let name: String
+        let uid: String
+        let location = LocationService()
+        let game: GameService
 
-    private var isHost: Bool { game.session.map { $0.hostPlayerId == game.currentPlayer?.id } ?? false }
-    private var me: Player? { game.currentPlayer }
-    private var players: [Player] { game.session?.players ?? [] }
-    private var livingHiders: [Player] {
-        players.filter { $0.role == .hider && $0.isAlive }.sorted { $0.id < $1.id }
+        /// A separate Firebase app per player, so each has its own account and connection.
+        init(name: String) async throws {
+            self.name = name
+            let options = try XCTUnwrap(FirebaseApp.app()?.options)
+            FirebaseApp.configure(name: name, options: options)
+            let app = try XCTUnwrap(FirebaseApp.app(name: name))
+
+            let auth = Auth.auth(app: app)
+            auth.useEmulator(withHost: "127.0.0.1", port: 9099)
+            uid = try await auth.signInAnonymously().user.uid
+
+            let db = Firestore.firestore(app: app)
+            let settings = FirestoreSettings()
+            settings.host = "127.0.0.1:8080"
+            settings.isSSLEnabled = false
+            settings.cacheSettings = MemoryCacheSettings()
+            db.settings = settings
+
+            game = GameService(
+                locationService: location,
+                firestoreService: FirestoreService(db: db),
+                deviceId: "device-\(name)"
+            )
+            TestServiceRetainer.retain(location)
+            TestServiceRetainer.retain(game)
+        }
+
+        var me: Player? { game.currentPlayer }
+        var players: [Player] { game.session?.players ?? [] }
+        var isHost: Bool { game.session != nil && game.session?.hostPlayerId == me?.id }
+        var livingHiders: [Player] {
+            players.filter { $0.role == .hider && $0.isAlive }.sorted { $0.id < $1.id }
+        }
+
+        func move(to coordinate: CLLocationCoordinate2D) {
+            location.coordinate = coordinate
+            game.updatePlayerLocation(coordinate)
+        }
     }
 
-    func testThreePhonesPlayManhunt() async throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard let e2eRole = EndToEndTesting.role else { throw XCTSkip("Run Scripts/e2e.sh") }
-        role = e2eRole
-        folder = URL(fileURLWithPath: try XCTUnwrap(environment["TG_E2E_DIR"]))
-        continueAfterFailure = false
+    private let center = CLLocationCoordinate2D(latitude: 37.7749, longitude: -122.4194)
+    private var phones: [Phone] = []
+    private var host: Phone { phones[0] }
 
-        location = LocationService()
-        game = GameService(locationService: location)
-        TestServiceRetainer.retain(location)
-        TestServiceRetainer.retain(game)
-        _ = try await AuthService.shared.ensureSignedIn()
+    func testThreePhonesPlayManhunt() async throws {
+        guard ProcessInfo.processInfo.environment["TG_E2E"] != nil else {
+            throw XCTSkip("Run Scripts/e2e.sh")
+        }
+        continueAfterFailure = false
+        for name in ["host", "guest1", "guest2"] {
+            phones.append(try await Phone(name: name))
+        }
+        XCTAssertEqual(Set(phones.map(\.uid)).count, 3, "Three separate accounts")
 
         try await gather()
 
@@ -52,176 +88,170 @@ final class ManhuntEndToEndTests: XCTestCase {
         try await everyoneSeesEveryoneMove()
         try await hunterTagsFirstHider()
         try await lastHiderLeavesTheZone()
-        try await finish(round: 1, winner: .hunters)
+        try await finish("round 1", winner: .hunters)
         try await playAgain(round: 2)
 
         // Round 2: nobody is caught and time runs out.
         try await start(round: 2, duration: 25)
-        try await finish(round: 2, winner: .timeUp)
+        try await finish("round 2", winner: .timeUp)
         try await playAgain(round: 3)
 
         // Round 3: the host's phone dies.
         try await start(round: 3, duration: 1800)
-        if role == "host" {
-            log("host phone dies")
-            game.detachFromSession()
-            return
-        }
         try await finishWithoutTheHost()
     }
 
     // MARK: - Steps
 
     private func gather() async throws {
-        let codeFile = folder.appendingPathComponent("code")
-        if role == "host" {
-            game.createSession(hostName: "Host", hostLocation: center)
-            let session = try XCTUnwrap(game.session)
-            try await wait("lobby saved") { try await self.game.firestore.fetchSession(sessionId: session.id) != nil }
-            try session.joinCode.write(to: codeFile, atomically: true, encoding: .utf8)
-        } else {
-            try await wait("join code", timeout: 600) { FileManager.default.fileExists(atPath: codeFile.path) }
-            let code = try String(contentsOf: codeFile, encoding: .utf8)
-            let (joined, problem) = await game.joinGame(
-                joinCode: code, playerName: role, playerLocation: center, expectedGameType: .manhunt
+        host.game.createSession(hostName: "host", hostLocation: center, playerId: host.uid)
+        let session = try XCTUnwrap(host.game.session)
+        try await wait("lobby saved") {
+            // Guests look the lobby up by code, exactly as the join screen does.
+            try await self.phones[1].game.firestore.findSessionByCode(session.joinCode) != nil
+        }
+        for guest in phones.dropFirst() {
+            let (joined, problem) = await guest.game.joinGame(
+                joinCode: session.joinCode, playerName: guest.name, playerLocation: center,
+                expectedGameType: .manhunt, playerId: guest.uid
             )
             XCTAssertTrue(joined, problem ?? "")
         }
-        try await wait("three players in the lobby", timeout: 600) { self.players.count == 3 }
-        try await everyone("in-lobby")
+        try await onEveryPhone("three players in the lobby") { $0.players.count == 3 }
     }
 
     private func start(round: Int, duration: Double) async throws {
-        XCTAssertEqual(game.session?.gameNumber, round)
-        if role == "host" {
-            game.configureGame(
-                bubble: Bubble(
-                    centerLatitude: center.latitude, centerLongitude: center.longitude,
-                    startRadius: 300, startTime: Date(), shrinkInterval: 180, duration: duration,
-                    shrinkHistory: [], enableShrinking: true
-                ),
-                hunterCount: 1
-            )
-            game.beginGame()
+        host.game.configureGame(
+            bubble: Bubble(
+                centerLatitude: center.latitude, centerLongitude: center.longitude,
+                startRadius: 300, startTime: Date(), shrinkInterval: 180, duration: duration,
+                shrinkHistory: [], enableShrinking: true
+            ),
+            hunterCount: 1
+        )
+        host.game.beginGame()
+        try await onEveryPhone("round \(round) active") { $0.game.gameState == .active }
+
+        for phone in phones {
+            XCTAssertEqual(phone.game.session?.gameNumber, round)
+            XCTAssertEqual(phone.players.filter { $0.role == .hunter }.count, 1)
+            XCTAssertEqual(phone.players.map(\.role), host.players.map(\.role), "Same roles on every phone")
+            XCTAssertTrue(phone.players.allSatisfy(\.isAlive))
+            XCTAssertEqual(phone.me?.role, phone.players.first { $0.id == phone.me?.id }?.role)
         }
-        try await wait("round \(round) active") { self.game.gameState == .active }
-        XCTAssertEqual(game.session?.players.count, 3)
-        XCTAssertEqual(players.filter { $0.role == .hunter }.count, 1)
-        XCTAssertTrue(players.allSatisfy(\.isAlive))
 
         // The lobby screen calls this on every phone when its countdown ends.
-        try await everyone("round-\(round)-countdown")
-        game.startGameTimer()
-        try await wait("round \(round) clock running") {
-            (self.game.session?.bubble?.startTime ?? .distantFuture) <= Date()
+        phones.forEach { $0.game.startGameTimer() }
+        try await onEveryPhone("round \(round) clock running") {
+            ($0.game.session?.bubble?.startTime ?? .distantFuture) <= Date()
         }
-        try await everyone("round-\(round)-started")
-        log("round \(round): I am \(me?.role.rawValue ?? "?")")
+        log("round \(round): " + phones.map { "\($0.name) is \($0.me?.role.rawValue ?? "?")" }.joined(separator: ", "))
     }
 
     private func everyoneSeesEveryoneMove() async throws {
-        let index = Self.roles.firstIndex(of: role) ?? 0
         // Within tagging distance of each other, but clearly moved.
-        move(to: CLLocationCoordinate2D(latitude: center.latitude + 0.0005, longitude: center.longitude + Double(index) * 0.00002))
-        try await wait("everyone's new position", timeout: 60) {
-            self.players.allSatisfy { $0.latitude > self.center.latitude + 0.0004 }
+        for (index, phone) in phones.enumerated() {
+            phone.move(to: CLLocationCoordinate2D(
+                latitude: center.latitude + 0.0005, longitude: center.longitude + Double(index) * 0.00002
+            ))
         }
-        try await everyone("moved")
+        try await onEveryPhone("everyone's new position") {
+            $0.players.allSatisfy { $0.latitude > self.center.latitude + 0.0004 }
+        }
     }
 
     private func hunterTagsFirstHider() async throws {
-        let target = try XCTUnwrap(livingHiders.first)
-        try await everyone("target-chosen")
-        if me?.role == .hunter {
-            game.testing_confirmTag(playerId: target.id)
+        let hunter = try XCTUnwrap(phones.first { $0.me?.role == .hunter })
+        let target = try XCTUnwrap(hunter.livingHiders.first)
+        hunter.game.testing_confirmTag(playerId: target.id)
+
+        try await onEveryPhone("the tag") { phone in
+            phone.players.first { $0.id == target.id }?.isAlive == false
+                && phone.game.session?.firstTaggedPlayerId == target.id
         }
-        try await wait("tag on every phone") { self.players.first { $0.id == target.id }?.isAlive == false }
-        XCTAssertEqual(game.session?.firstTaggedPlayerId, target.id)
-        XCTAssertEqual(livingHiders.count, 1)
-        XCTAssertEqual(game.gameState, .active, "One hider is still in")
-        try await everyone("tagged")
+        for phone in phones {
+            XCTAssertEqual(phone.livingHiders.count, 1)
+            XCTAssertEqual(phone.game.gameState, .active, "One hider is still in")
+        }
     }
 
     private func lastHiderLeavesTheZone() async throws {
-        if me?.role == .hider, me?.isAlive == true {
-            move(to: CLLocationCoordinate2D(latitude: center.latitude + 0.009, longitude: center.longitude))
+        let runner = try XCTUnwrap(phones.first { $0.me?.role == .hider && $0.me?.isAlive == true })
+        runner.move(to: CLLocationCoordinate2D(latitude: center.latitude + 0.009, longitude: center.longitude))
+        try await onEveryPhone("a hider out for leaving the zone") { $0.livingHiders.isEmpty }
+    }
+
+    private func finish(_ label: String, winner: GameStats.GameWinner) async throws {
+        try await wait("\(label) over on every phone", timeout: 90) {
+            for phone in self.phones where phone.isHost && phone.game.shouldEndGame && phone.game.gameState == .active {
+                // What GameViewModel does on the hosting phone once the match is decided.
+                phone.game.endGame()
+            }
+            return self.phones.allSatisfy { $0.game.gameState == .ended }
         }
-        try await wait("hider out of the zone is eliminated", timeout: 60) { self.livingHiders.isEmpty }
-    }
-
-    private func finish(round: Int, winner: GameStats.GameWinner) async throws {
-        try await endWhenOver(label: "round \(round)")
-        XCTAssertEqual(game.gameStats?.winner, winner)
-        XCTAssertEqual(players.count, 3)
-        try await everyone("round-\(round)-ended")
-    }
-
-    /// What `GameViewModel` does: the hosting phone ends the match once it's decided.
-    private func endWhenOver(label: String) async throws {
-        try await wait("\(label) over", timeout: 90) {
-            if self.isHost, self.game.shouldEndGame, self.game.gameState == .active { self.game.endGame() }
-            return self.game.gameState == .ended
+        for phone in phones {
+            XCTAssertEqual(phone.game.gameStats?.winner, winner, "\(label) on \(phone.name)")
+            XCTAssertEqual(phone.players.count, 3)
         }
     }
 
     private func playAgain(round: Int) async throws {
-        if role == "host" { game.playAgain() }
-        try await wait("lobby for round \(round)") {
-            self.game.gameState == .lobby && self.game.session?.gameNumber == round
+        host.game.playAgain()
+        try await onEveryPhone("lobby for round \(round)") {
+            $0.game.gameState == .lobby && $0.game.session?.gameNumber == round
         }
-        XCTAssertEqual(players.count, 3)
-        XCTAssertTrue(players.allSatisfy(\.isAlive))
-        try await everyone("round-\(round)-lobby")
+        for phone in phones {
+            XCTAssertEqual(phone.players.count, 3)
+            XCTAssertTrue(phone.players.allSatisfy(\.isAlive))
+        }
     }
 
     private func finishWithoutTheHost() async throws {
-        let oldHost = try XCTUnwrap(game.session?.hostPlayerId)
-        try await wait("a new host", timeout: 200) { self.game.session?.hostPlayerId != oldHost }
-        XCTAssertNotNil(players.first { $0.id == self.game.session?.hostPlayerId })
+        let oldHostId = try XCTUnwrap(host.me?.id)
+        log("host phone dies")
+        host.game.detachFromSession()
+        phones.removeFirst()
 
-        if me?.role == .hider { game.honorReportTagged() }
-        if isHost, players.first(where: { $0.id == oldHost })?.role == .hider {
-            game.hostEliminatePlayer(playerId: oldHost)
+        try await wait("the same new host on both phones", timeout: 200) {
+            Set(self.phones.map { $0.game.session?.hostPlayerId }).count == 1 && self.phones.contains(where: \.isHost)
         }
-        try await endWhenOver(label: "round 3")
-        XCTAssertEqual(game.gameStats?.winner, .hunters)
+        for phone in phones where phone.me?.role == .hider {
+            phone.game.honorReportTagged()
+        }
+        if let newHost = phones.first(where: \.isHost),
+           newHost.livingHiders.contains(where: { $0.id == oldHostId }) {
+            newHost.game.hostEliminatePlayer(playerId: oldHostId)
+        }
+        try await finish("round 3", winner: .hunters)
     }
 
     // MARK: - Helpers
 
-    private func move(to coordinate: CLLocationCoordinate2D) {
-        location.coordinate = coordinate
-        game.updatePlayerLocation(coordinate)
+    private func log(_ message: String) {
+        Swift.print("E2E \(message)")
     }
 
-    private func log(_ message: String) {
-        Swift.print("E2E [\(role)] \(message)")
+    private func onEveryPhone(_ what: String, timeout: TimeInterval = 60, _ condition: @MainActor (Phone) -> Bool) async throws {
+        try await wait("\(what) on every phone", timeout: timeout) { self.phones.allSatisfy(condition) }
     }
 
     private func wait(
-        _ what: String, timeout: TimeInterval = 45, _ condition: @MainActor () async throws -> Bool
+        _ what: String, timeout: TimeInterval = 60, _ condition: @MainActor () async throws -> Bool
     ) async throws {
         let start = Date()
-        while try await !condition() {
+        while true {
+            if try await condition() { break }
             guard Date().timeIntervalSince(start) < timeout else {
-                let roster = players.map { "\($0.displayName):\($0.role.rawValue):\($0.isAlive)" }.joined(separator: " ")
-                log("FAILED waiting for \(what). state=\(game.gameState) error=\(game.networkError ?? "none") begin=\(game.beginGameError ?? "none") \(roster)")
-                XCTFail("[\(role)] timed out waiting for \(what)")
+                for phone in phones {
+                    let roster = phone.players.map { "\($0.displayName):\($0.role.rawValue):\($0.isAlive ? "in" : "out")" }.joined(separator: " ")
+                    log("  \(phone.name): \(phone.game.gameState) error=\(phone.game.networkError ?? "none") begin=\(phone.game.beginGameError ?? "none") [\(roster)]")
+                }
+                XCTFail("Timed out waiting for \(what)")
                 throw CancellationError()
             }
             try await Task.sleep(nanoseconds: 200_000_000)
         }
         log("ok: \(what) (\(String(format: "%.1f", Date().timeIntervalSince(start)))s)")
-    }
-
-    /// Wait until all three phones reach the same point.
-    private func everyone(_ step: String) async throws {
-        try Data().write(to: folder.appendingPathComponent("\(step).\(role)"))
-        try await wait("everyone at \(step)", timeout: 120) {
-            Self.roles.allSatisfy {
-                FileManager.default.fileExists(atPath: self.folder.appendingPathComponent("\(step).\($0)").path)
-            }
-        }
     }
 }
 #endif
