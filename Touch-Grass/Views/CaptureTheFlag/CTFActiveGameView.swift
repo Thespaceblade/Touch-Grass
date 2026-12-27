@@ -267,9 +267,9 @@ struct CTFActiveGameView: View {
 
     private var captureConfirmationMessage: String {
         if let team = captureConfirmationTeam {
-            return "Capturing the \(team.rawValue) flag cannot be undone."
+            return "Take the \(team.rawValue) flag to your safe zone. You'll have 5 seconds to undo."
         }
-        return "Capturing this flag cannot be undone."
+        return "Take this flag to your safe zone. You'll have 5 seconds to undo."
     }
 
     private var flagCaptureUndoBanner: some View {
@@ -399,156 +399,51 @@ struct CTFActiveGameView: View {
             if let currentPlayer = gameService.currentPlayer,
                currentPlayer.isAlive,
                let playerTeam = currentPlayer.team,
-               let playerLocation = locationService.coordinate {
-                let playerLoc = CLLocation(latitude: playerLocation.latitude, longitude: playerLocation.longitude)
-                let captureDistance: Double = session.catchDistance
-                
-                // Check player flags (new system)
-                // Team A Flag
-                if let teamAFlag = session.players.first(where: { $0.team == .teamA && $0.isFlag }) {
-                    let flagLocation = teamAFlag.location
-                    let distance = playerLoc.distance(from: flagLocation)
-                    
-                    if distance.isFinite && distance >= 0 && distance <= captureDistance {
-                        // Capture button (enemy flag at base)
-                        if teamAFlag.team != playerTeam && session.flagCarriers[teamAFlag.id] == nil {
-                            Button(action: {
-                                HapticFeedbackManager.shared.selection()
-                                pendingFlagCapture = teamAFlag.id
-                                captureConfirmationTeam = .teamA
-                                showCaptureConfirmation = true
-                            }) {
-                                HStack(spacing: AppSpacing.sm) {
-                                    Image(systemName: "hand.raised.fill").font(.title3)
-                                    Text("Capture Team A Flag")
-                                }
-                            }
-                            .buttonStyle(CartoonButtonStyle(accent: AppColors.ctfTeamA))
-                        }
-
-                        // Take Possession button
-                        if teamAFlag.team == playerTeam,
-                           let enemyCarrierId = session.flagCarriers[teamAFlag.id],
-                           let enemyCarrier = session.players.first(where: { $0.id == enemyCarrierId }),
-                           enemyCarrier.team != playerTeam,
-                           currentPlayer.id != enemyCarrierId {
-                            Button(action: {
-                                HapticFeedbackManager.shared.selection()
-                                gameService.takePossessionOfFlag(flagPlayerId: teamAFlag.id)
-                            }) {
-                                HStack(spacing: AppSpacing.sm) {
-                                    Image(systemName: "hand.raised.fill").font(.title3)
-                                    Text("Take Possession")
-                                }
-                            }
-                            .buttonStyle(CartoonButtonStyle(accent: AppColors.ctfTeamA))
-                        }
-
-                        // Return button
-                        if teamAFlag.team == playerTeam,
-                           let carrierId = session.flagCarriers[teamAFlag.id],
-                           carrierId == currentPlayer.id {
-                            Button(action: {
-                                HapticFeedbackManager.shared.selection()
-                                gameService.returnPlayerFlag(flagPlayerId: teamAFlag.id)
-                            }) {
-                                HStack(spacing: AppSpacing.sm) {
-                                    Image(systemName: "arrow.uturn.backward.circle.fill").font(.title3)
-                                    Text("Return Team A Flag")
-                                }
-                            }
-                            .buttonStyle(CartoonButtonStyle(accent: AppColors.ctfTeamA))
-                        }
-                    }
-                }
-                
-                // Team B Flag
-                if let teamBFlag = session.players.first(where: { $0.team == .teamB && $0.isFlag }) {
-                    let flagLocation = teamBFlag.location
-                    let distance = playerLoc.distance(from: flagLocation)
-                    
-                    if distance.isFinite && distance >= 0 && distance <= captureDistance {
-                        // Capture button (enemy flag at base)
-                        if teamBFlag.team != playerTeam && session.flagCarriers[teamBFlag.id] == nil {
-                            Button(action: {
-                                HapticFeedbackManager.shared.selection()
-                                pendingFlagCapture = teamBFlag.id
-                                captureConfirmationTeam = .teamB
-                                showCaptureConfirmation = true
-                            }) {
-                                HStack(spacing: AppSpacing.sm) {
-                                    Image(systemName: "hand.raised.fill").font(.title3)
-                                    Text("Capture Team B Flag")
-                                }
-                            }
-                            .buttonStyle(CartoonButtonStyle(accent: AppColors.ctfTeamB))
-                        }
-
-                        // Take Possession button
-                        if teamBFlag.team == playerTeam,
-                           let enemyCarrierId = session.flagCarriers[teamBFlag.id],
-                           let enemyCarrier = session.players.first(where: { $0.id == enemyCarrierId }),
-                           enemyCarrier.team != playerTeam,
-                           currentPlayer.id != enemyCarrierId {
-                            Button(action: {
-                                HapticFeedbackManager.shared.selection()
-                                gameService.takePossessionOfFlag(flagPlayerId: teamBFlag.id)
-                            }) {
-                                HStack(spacing: AppSpacing.sm) {
-                                    Image(systemName: "hand.raised.fill").font(.title3)
-                                    Text("Take Possession")
-                                }
-                            }
-                            .buttonStyle(CartoonButtonStyle(accent: AppColors.ctfTeamB))
-                        }
-
-                        // Return button
-                        if teamBFlag.team == playerTeam,
-                           let carrierId = session.flagCarriers[teamBFlag.id],
-                           carrierId == currentPlayer.id {
-                            Button(action: {
-                                HapticFeedbackManager.shared.selection()
-                                gameService.returnPlayerFlag(flagPlayerId: teamBFlag.id)
-                            }) {
-                                HStack(spacing: AppSpacing.sm) {
-                                    Image(systemName: "arrow.uturn.backward.circle.fill").font(.title3)
-                                    Text("Return Team B Flag")
-                                }
-                            }
-                            .buttonStyle(CartoonButtonStyle(accent: AppColors.ctfTeamB))
-                        }
-                    }
-                }
-                
-                // Score buttons (when carrying enemy flag at your base)
-                if let playerTeam = currentPlayer.team,
-                   let playerBase = (playerTeam == .teamA ? session.teamABase : session.teamBBase) {
-                    let baseLoc = CLLocation(latitude: playerBase.latitude, longitude: playerBase.longitude)
-                    let distanceToBase = playerLoc.distance(from: baseLoc)
-                    
-                    if distanceToBase.isFinite && distanceToBase >= 0 && distanceToBase <= captureDistance {
-                        // Check if carrying enemy flag - find the first matching flag
-                        if let (flagPlayerId, carrierId) = session.flagCarriers.first(where: { $0.value == currentPlayer.id }),
-                           carrierId == currentPlayer.id,
-                           let flagPlayer = session.players.first(where: { $0.id == flagPlayerId }),
-                           let flagTeam = flagPlayer.team,
-                           flagTeam != playerTeam {
-                            // Score button
-                            Button(action: {
-                                HapticFeedbackManager.shared.selection()
-                                gameService.scorePlayerFlag(flagPlayerId: flagPlayerId)
-                            }) {
-                                HStack(spacing: AppSpacing.sm) {
-                                    Image(systemName: "target").font(.title3)
-                                    Text("Score \(flagTeam.rawValue) Flag!")
-                                }
-                            }
-                            .buttonStyle(CartoonButtonStyle(accent: AppColors.grassPrimary))
-                        }
+               let here = locationService.coordinate {
+                ForEach(session.players.filter { $0.isFlag && $0.id != currentPlayer.id }) { flag in
+                    if CTFRules.distance(here, flag.coordinate) <= session.catchDistance {
+                        flagActionButton(for: flag, playerTeam: playerTeam, playerId: currentPlayer.id, session: session)
                     }
                 }
             }
         }
+    }
+
+    /// The one thing this player can do with a flag they're standing next to.
+    @ViewBuilder
+    private func flagActionButton(for flag: Player, playerTeam: Flag.Team, playerId: String, session: GameSession) -> some View {
+        if let flagTeam = flag.team {
+            let accent = flagTeam == .teamA ? AppColors.ctfTeamA : AppColors.ctfTeamB
+
+            if CTFRules.canCapture(flag, for: playerTeam, in: session) {
+                flagButton("Capture \(flagTeam.rawValue) Flag", icon: "hand.raised.fill", accent: accent) {
+                    pendingFlagCapture = flag.id
+                    captureConfirmationTeam = flagTeam
+                    showCaptureConfirmation = true
+                }
+            } else if flagTeam == playerTeam, CTFRules.isHeldByEnemy(flag, in: session) {
+                flagButton("Take Your Flag Back", icon: "hand.raised.fill", accent: accent) {
+                    gameService.takePossessionOfFlag(flagPlayerId: flag.id)
+                }
+            } else if flagTeam == playerTeam, session.flagCarriers[flag.id] == playerId {
+                flagButton("Return Your Flag", icon: "arrow.uturn.backward.circle.fill", accent: accent) {
+                    gameService.returnPlayerFlag(flagPlayerId: flag.id)
+                }
+            }
+        }
+    }
+
+    private func flagButton(_ title: String, icon: String, accent: Color, action: @escaping () -> Void) -> some View {
+        Button(action: {
+            HapticFeedbackManager.shared.selection()
+            action()
+        }) {
+            HStack(spacing: AppSpacing.sm) {
+                Image(systemName: icon).font(.title3)
+                Text(title)
+            }
+        }
+        .buttonStyle(CartoonButtonStyle(accent: accent))
     }
     
     // MARK: - Compact Zone Info Card
@@ -896,7 +791,7 @@ struct CTFActiveGameView: View {
                             .scaleEffect(flagAcquiredAnimationScale)
                             .animation(.spring(response: 0.5, dampingFraction: 0.6).repeatForever(autoreverses: true), value: flagAcquiredAnimationScale)
                         
-                        Text("Bring to Opposing Side to Capture")
+                        Text("Move with the team that has you")
                             .font(.system(size: 17, weight: .bold, design: .rounded))
                             .foregroundColor(AppColors.cartoonInk.opacity(0.7))
                             .multilineTextAlignment(.center)
@@ -932,7 +827,7 @@ struct CTFActiveGameView: View {
     
     /// Manual override buttons for flag phone to handle BLE failures and edge cases
     private func flagPhoneManualButtons(session: GameSession, player: Player) -> some View {
-        let isCaptured = session.flagCarriers[player.id] != nil
+        let isCaptured = CTFRules.isHeldByEnemy(player, in: session)
         let flagTeam = player.team ?? .teamA
         let teamColor = flagTeam == .teamA ? Color.blue : Color.red
         
@@ -943,7 +838,7 @@ struct CTFActiveGameView: View {
                     .font(.system(size: 18, weight: .black, design: .rounded))
                     .foregroundColor(AppColors.cartoonInk)
                 
-                Text("Use if BLE/GPS fails")
+                Text("Use if GPS is off")
                     .font(.system(size: 14, weight: .bold, design: .rounded))
                     .foregroundColor(AppColors.cartoonInk.opacity(0.68))
             }
@@ -954,28 +849,7 @@ struct CTFActiveGameView: View {
                 // Flag is at base - show "Flag Captured" button
                 Button(action: {
                     HapticFeedbackManager.shared.selection()
-                    // Manually mark flag as captured
-                    // Find an enemy player to use as carrier (or use first enemy player)
-                    if let enemyPlayer = session.players.first(where: { $0.team != flagTeam && $0.isAlive }) {
-                        // Use enemy player as carrier
-                        if var session = gameService.session,
-                           let _ = session.players.firstIndex(where: { $0.id == player.id }) {
-                            session.flagCarriers[player.id] = enemyPlayer.id
-                            gameService.session = session
-                            
-                            // Sync to Firestore
-                            Task {
-                                do {
-                                    try await gameService.firestore.updateSession(session)
-                                    print("✅ Manual override: Flag marked as captured by \(enemyPlayer.displayName)")
-                                } catch {
-                                    print("❌ Error syncing manual flag capture: \(error)")
-                                }
-                            }
-                        }
-                    } else {
-                        print("⚠️ Cannot manually capture: No enemy players found")
-                    }
+                    gameService.reportFlagCaptured()
                 }) {
                     HStack(spacing: AppSpacing.sm) {
                         Image(systemName: "hand.raised.fill")
@@ -985,7 +859,7 @@ struct CTFActiveGameView: View {
                 }
                 .buttonStyle(CartoonButtonStyle(accent: AppColors.error))
             } else {
-                // Flag is captured - show "Flag Returned" and "Flag Scored" buttons
+                // Flag is captured - show "Flag Returned" button
                 VStack(spacing: AppSpacing.sm) {
                     // Flag Returned button
                     Button(action: {
@@ -1000,37 +874,6 @@ struct CTFActiveGameView: View {
                         }
                     }
                     .buttonStyle(CartoonButtonStyle(accent: teamColor))
-                    
-                    // Flag Scored button (if at enemy safe zone)
-                    if let currentLocation = locationService.coordinate {
-                        // Check if flag is in enemy safe zone
-                        let enemySafeZone = flagTeam == .teamA ? session.teamBSafeZone : session.teamASafeZone
-                        if let safeZone = enemySafeZone {
-                            let safeZoneLocation = CLLocation(latitude: safeZone.center.latitude, longitude: safeZone.center.longitude)
-                            let flagLocation = CLLocation(latitude: currentLocation.latitude, longitude: currentLocation.longitude)
-                            let distance = flagLocation.distance(from: safeZoneLocation)
-                            
-                            // Show "Flag Scored" if within safe zone radius
-                            if distance <= safeZone.radius {
-                                Button(action: {
-                                    HapticFeedbackManager.shared.selection()
-                                    // Manually score flag
-                                    if let carrierId = session.flagCarriers[player.id],
-                                       let _ = session.players.first(where: { $0.id == carrierId }) {
-                                        // Score the flag using the carrier's context
-                                        gameService.scorePlayerFlag(flagPlayerId: player.id)
-                                    }
-                                }) {
-                                    HStack(spacing: AppSpacing.sm) {
-                                        Image(systemName: "flag.checkered")
-                                            .font(.title3)
-                                        Text("Flag Scored")
-                                    }
-                                }
-                                .buttonStyle(CartoonButtonStyle(accent: AppColors.grassPrimary))
-                            }
-                        }
-                    }
                 }
             }
             

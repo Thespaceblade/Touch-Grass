@@ -71,6 +71,13 @@ final class FirestoreService: ObservableObject {
         dict["hostPlayerId"] = session.hostPlayerId
         dict["hostAuthUid"] = session.hostAuthUid
         dict["endReason"] = session.endReason?.rawValue ?? NSNull()
+        // Whole-session writes merge, so a missing key keeps its old value.
+        // Without explicit nulls, last round's safe zones would carry over.
+        if session.gameType == .captureTheFlag {
+            for key in ["teamASafeZone", "teamBSafeZone", "winningTeam"] where dict[key] == nil {
+                dict[key] = NSNull()
+            }
+        }
         return dict
     }
 
@@ -427,7 +434,11 @@ final class FirestoreService: ObservableObject {
                         return nil
                     }
 
-                    session.players.append(player)
+                    var newPlayer = player
+                    if session.gameType == .captureTheFlag {
+                        newPlayer.role = CTFRules.roleForNextPlayer(in: session.players)
+                    }
+                    session.players.append(newPlayer)
                 }
 
                 do {
@@ -1140,6 +1151,57 @@ final class FirestoreService: ObservableObject {
                 if let firstTagged = session.firstTaggedPlayerId {
                     updates["firstTaggedPlayerId"] = firstTagged
                 }
+                transaction.updateData(updates, forDocument: sessionRef)
+            } catch {
+                errorPointer?.pointee = error as NSError
+            }
+            return nil
+        }
+    }
+
+    // MARK: - Capture The Flag
+
+    /// Records one Capture The Flag move against the server's copy. Sends only
+    /// the fields that move changes, because rules reject wider writes from
+    /// anyone but the host. `ctfMove` gives the caller's roster position and
+    /// the flag being moved, since rules can't search `players`.
+    func commitCTFEvent(_ event: CTFRules.Event, sessionId: String, callerPlayerId: String) async throws {
+        let sessionRef = db.collection("sessions").document(sessionId)
+
+        _ = try await db.runTransaction { [self] transaction, errorPointer -> Any? in
+            do {
+                let snapshot = try transaction.getDocument(sessionRef)
+                guard snapshot.exists, let raw = snapshot.data() else {
+                    throw CTFRules.RuleError.wrongState
+                }
+
+                var session = try self.dictionaryToSession(raw, id: sessionId)
+                guard try CTFRules.apply(event, callerId: callerPlayerId, to: &session) else { return nil }
+                guard let callerIndex = session.players.firstIndex(where: { $0.id == callerPlayerId }),
+                      let team = session.players[callerIndex].team else {
+                    throw CTFRules.RuleError.playerMissing
+                }
+
+                var move: [String: Any] = ["playerIndex": callerIndex]
+                var updates: [String: Any] = [:]
+                switch event {
+                case .placeFlag:
+                    updates["players"] = try self.encodeToFirestoreValue(session.players)
+                    updates[team == .teamA ? "teamAFlagPlaced" : "teamBFlagPlaced"] = true
+                case .placeSafeZone(let zone):
+                    updates[team == .teamA ? "teamASafeZone" : "teamBSafeZone"] =
+                        try self.encodeToFirestoreValue(zone)
+                case .start(let date):
+                    updates["gameState"] = session.gameState.rawValue
+                    updates["bubble.startTime"] = date.timeIntervalSince1970
+                case .capture(let flagId), .recover(let flagId), .release(let flagId):
+                    move["flagId"] = flagId
+                    updates["flagCarriers"] = session.flagCarriers
+                case .reportCaptured:
+                    move["flagId"] = callerPlayerId
+                    updates["flagCarriers"] = session.flagCarriers
+                }
+                updates["ctfMove"] = move
                 transaction.updateData(updates, forDocument: sessionRef)
             } catch {
                 errorPointer?.pointee = error as NSError

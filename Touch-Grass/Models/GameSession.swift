@@ -45,6 +45,7 @@ struct GameSession: Identifiable {
     var teamBFlagPlaced: Bool = false // Team B flag has been placed
     var teamASafeZone: SafeZone? = nil // Team A safe zone (center + radius)
     var teamBSafeZone: SafeZone? = nil // Team B safe zone (center + radius)
+    var winningTeam: Flag.Team? = nil // Set by the host when a CTF match is won
 
     // Predator compass pulse ability (Manhunt hunters / Zombie Tag zombies).
     // The latest committed pulse on this session, every client renders the
@@ -111,7 +112,7 @@ struct GameSession: Identifiable {
         case teamAScore, teamBScore, scoreLimit
         case teamABaseLat, teamABaseLon, teamBBaseLat, teamBBaseLon
         case teamAFlagPlaced, teamBFlagPlaced
-        case teamASafeZone, teamBSafeZone
+        case teamASafeZone, teamBSafeZone, winningTeam
         case flagCarriers
         case compassPulse, compassLastUsedAtByPlayerId
     }
@@ -207,6 +208,7 @@ extension GameSession: Codable {
         
         teamASafeZone = try container.decodeIfPresent(SafeZone.self, forKey: .teamASafeZone)
         teamBSafeZone = try container.decodeIfPresent(SafeZone.self, forKey: .teamBSafeZone)
+        winningTeam = try container.decodeIfPresent(Flag.Team.self, forKey: .winningTeam)
         flagCarriers = try container.decodeIfPresent([String: String].self, forKey: .flagCarriers) ?? [:]
 
         compassPulse = try container.decodeIfPresent(CompassPulse.self, forKey: .compassPulse)
@@ -253,6 +255,7 @@ extension GameSession: Codable {
         try container.encode(teamBFlagPlaced, forKey: .teamBFlagPlaced)
         try container.encodeIfPresent(teamASafeZone, forKey: .teamASafeZone)
         try container.encodeIfPresent(teamBSafeZone, forKey: .teamBSafeZone)
+        try container.encodeIfPresent(winningTeam, forKey: .winningTeam)
         try container.encode(flagCarriers, forKey: .flagCarriers)
         
         // Encode optional coordinates
@@ -339,6 +342,7 @@ extension GameSession: Equatable {
               lhs.teamBFlagPlaced == rhs.teamBFlagPlaced,
               lhs.teamASafeZone == rhs.teamASafeZone,
               lhs.teamBSafeZone == rhs.teamBSafeZone,
+              lhs.winningTeam == rhs.winningTeam,
               lhs.flagCarriers == rhs.flagCarriers,
               lhs.compassPulse == rhs.compassPulse,
               lhs.compassLastUsedAtByPlayerId == rhs.compassLastUsedAtByPlayerId else {

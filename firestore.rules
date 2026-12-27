@@ -242,6 +242,87 @@ service cloud.firestore {
         && request.time.toMillis() - oldHost.lastUpdated * 1000 > 90000;
     }
 
+    // Capture The Flag moves from any player. The caller passes their roster
+    // position (and the flag they're moving) because rules can't search `players`,
+    // and may change only the fields that belong to one move.
+    function memberCaptureTheFlagMove() {
+      let next = request.resource.data;
+      let me = resource.data.players[next.ctfMove.playerIndex];
+      let changed = next.diff(resource.data).affectedKeys();
+      return isMember()
+        && resource.data.gameType == 'Capture The Flag'
+        && next.ctfMove.keys().hasOnly(['playerIndex', 'flagId'])
+        && me.authUserId == request.auth.uid
+        && (
+          ctfPlacesFlag(me, changed)
+          || ctfPlacesSafeZone(me, changed)
+          || ctfStartsMatch(changed)
+          || ctfMovesFlag(me, changed)
+        );
+    }
+
+    // A flag player places their own team's flag.
+    function ctfPlacesFlag(me, changed) {
+      let next = request.resource.data;
+      return resource.data.gameState == 'flagPlacement'
+        && me.isFlag == true
+        && next.players.size() == resource.data.players.size()
+        && (
+          (me.role == 'teamA' && next.teamAFlagPlaced == true
+            && changed.hasOnly(['players', 'teamAFlagPlaced', 'ctfMove']))
+          || (me.role == 'teamB' && next.teamBFlagPlaced == true
+            && changed.hasOnly(['players', 'teamBFlagPlaced', 'ctfMove']))
+        );
+    }
+
+    // A player sets their own team's safe zone, once, after its flag is down.
+    function ctfPlacesSafeZone(me, changed) {
+      let current = resource.data;
+      let next = request.resource.data;
+      return current.gameState == 'flagPlacement'
+        && (
+          (me.role == 'teamA' && current.teamAFlagPlaced == true
+            && current.get('teamASafeZone', null) == null
+            && changed.hasOnly(['teamASafeZone', 'ctfMove'])
+            && next.teamASafeZone.radius >= 5 && next.teamASafeZone.radius <= 50)
+          || (me.role == 'teamB' && current.teamBFlagPlaced == true
+            && current.get('teamBSafeZone', null) == null
+            && changed.hasOnly(['teamBSafeZone', 'ctfMove'])
+            && next.teamBSafeZone.radius >= 5 && next.teamBSafeZone.radius <= 50)
+        );
+    }
+
+    // Whoever finishes the countdown first starts the match.
+    function ctfStartsMatch(changed) {
+      let current = resource.data;
+      let next = request.resource.data;
+      return current.gameState == 'flagPlacement'
+        && next.gameState == 'active'
+        && changed.hasOnly(['gameState', 'bubble', 'ctfMove'])
+        && next.bubble.diff(current.bubble).affectedKeys().hasOnly(['startTime'])
+        && current.teamAFlagPlaced == true
+        && current.teamBFlagPlaced == true
+        && current.get('teamASafeZone', null) != null
+        && current.get('teamBSafeZone', null) != null;
+    }
+
+    // One flag changes hands: the caller takes it, lets it go, or is the flag.
+    function ctfMovesFlag(me, changed) {
+      let current = resource.data.flagCarriers;
+      let next = request.resource.data.flagCarriers;
+      let flagId = request.resource.data.ctfMove.flagId;
+      return resource.data.gameState == 'active'
+        && changed.hasOnly(['flagCarriers', 'ctfMove'])
+        && next.diff(current).affectedKeys().hasOnly([flagId])
+        && flagId in resource.data.playerIds
+        && (
+          flagId in next
+            ? (next[flagId] in resource.data.playerIds
+                && (me.id == flagId || next[flagId] == me.id))
+            : (me.id == flagId || current[flagId] == me.id)
+        );
+    }
+
     match /sessions/{sessionId} {
       allow get: if isHost() || isMember() || hasJoinCodeLookup();
       allow list: if false;
@@ -254,7 +335,8 @@ service cloud.firestore {
         || existingMemberPresenceUpdate()
         || memberManhuntCatchUpdate()
         || existingMemberCompassOnlyUpdate()
-        || memberHostHandover();
+        || memberHostHandover()
+        || memberCaptureTheFlagMove();
 
       allow delete: if isHost();
     }

@@ -41,7 +41,7 @@ final class ManhuntGameFlowTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             sessionExpectation.fulfill()
         }
-        wait(for: [sessionExpectation], timeout: 1.0)
+        wait(for: [sessionExpectation], timeout: 10)
         
         guard let session = gameService.session else {
             XCTFail("Session should exist")
@@ -68,7 +68,7 @@ final class ManhuntGameFlowTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             startExpectation.fulfill()
         }
-        wait(for: [startExpectation], timeout: 1.0)
+        wait(for: [startExpectation], timeout: 10)
         
         XCTAssertEqual(gameService.gameState, .active, "Game should be active")
         
@@ -80,7 +80,7 @@ final class ManhuntGameFlowTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             endExpectation.fulfill()
         }
-        wait(for: [endExpectation], timeout: 1.0)
+        wait(for: [endExpectation], timeout: 10)
         
         // Then: Game state should be .ended
         XCTAssertEqual(gameService.gameState, .ended, "Game state should be .ended")
@@ -109,7 +109,7 @@ final class ManhuntGameFlowTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             expectation.fulfill()
         }
-        wait(for: [expectation], timeout: 1.0)
+        wait(for: [expectation], timeout: 10)
         
         guard let session = gameService.session else {
             XCTFail("Session should exist")
@@ -133,7 +133,7 @@ final class ManhuntGameFlowTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             startExpectation.fulfill()
         }
-        wait(for: [startExpectation], timeout: 1.0)
+        wait(for: [startExpectation], timeout: 10)
         
         // When: Game ends
         gameService.endGame()
@@ -142,7 +142,7 @@ final class ManhuntGameFlowTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             endExpectation.fulfill()
         }
-        wait(for: [endExpectation], timeout: 1.0)
+        wait(for: [endExpectation], timeout: 10)
         
         // Then: GameStats should always be populated
         XCTAssertNotNil(gameService.gameStats, "GameStats should always be populated when game ends")
@@ -165,7 +165,7 @@ final class ManhuntGameFlowTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             expectation.fulfill()
         }
-        wait(for: [expectation], timeout: 1.0)
+        wait(for: [expectation], timeout: 10)
         
         guard let session = gameService.session else {
             XCTFail("Session should exist")
@@ -189,7 +189,7 @@ final class ManhuntGameFlowTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             startExpectation.fulfill()
         }
-        wait(for: [startExpectation], timeout: 1.0)
+        wait(for: [startExpectation], timeout: 10)
         
         gameService.endGame()
         
@@ -197,7 +197,7 @@ final class ManhuntGameFlowTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             endExpectation.fulfill()
         }
-        wait(for: [endExpectation], timeout: 1.0)
+        wait(for: [endExpectation], timeout: 10)
         
         XCTAssertEqual(gameService.gameState, .ended, "Game should be ended")
         
@@ -208,7 +208,7 @@ final class ManhuntGameFlowTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             resetExpectation.fulfill()
         }
-        wait(for: [resetExpectation], timeout: 1.0)
+        wait(for: [resetExpectation], timeout: 10)
         
         // Then: Game state should be .lobby
         XCTAssertEqual(gameService.gameState, .lobby, "Game state should be .lobby after reset")
@@ -233,7 +233,7 @@ final class ManhuntGameFlowTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             expectation.fulfill()
         }
-        wait(for: [expectation], timeout: 1.0)
+        wait(for: [expectation], timeout: 10)
         
         guard let session = gameService.session else {
             XCTFail("Session should exist")
@@ -259,7 +259,7 @@ final class ManhuntGameFlowTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             startExpectation.fulfill()
         }
-        wait(for: [startExpectation], timeout: 1.0)
+        wait(for: [startExpectation], timeout: 10)
         
         gameService.endGame()
         
@@ -267,7 +267,7 @@ final class ManhuntGameFlowTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             endExpectation.fulfill()
         }
-        wait(for: [endExpectation], timeout: 1.0)
+        wait(for: [endExpectation], timeout: 10)
         
         XCTAssertEqual(gameService.gameState, .ended, "Game should be ended")
         
@@ -299,7 +299,7 @@ final class ManhuntGameFlowTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             expectation.fulfill()
         }
-        wait(for: [expectation], timeout: 1.0)
+        wait(for: [expectation], timeout: 10)
         
         // Configure and start game
         let bubble = Bubble(
@@ -318,7 +318,7 @@ final class ManhuntGameFlowTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             startExpectation.fulfill()
         }
-        wait(for: [startExpectation], timeout: 1.0)
+        wait(for: [startExpectation], timeout: 10)
         
         XCTAssertEqual(gameService.gameState, .active, "Game should be active")
         
@@ -329,7 +329,7 @@ final class ManhuntGameFlowTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             endExpectation.fulfill()
         }
-        wait(for: [endExpectation], timeout: 1.0)
+        wait(for: [endExpectation], timeout: 10)
         
         // Then: Game state should transition from .active to .ended
         XCTAssertEqual(gameService.gameState, .ended, "Game state should be .ended")

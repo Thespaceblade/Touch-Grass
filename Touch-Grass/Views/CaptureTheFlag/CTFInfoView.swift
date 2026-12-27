@@ -44,7 +44,7 @@ struct CTFInfoView: View {
                 icon: "slider.horizontal.3",
                 cards: [
                     GuideCard(icon: "person.2.fill", title: "Build Teams", body: "The host balances Team A and Team B. Each team needs a leader and a flag player.", badge: "Step 1"),
-                    GuideCard(icon: "mappin.circle.fill", title: "Place Flags", body: "Flag players move to their starting spots and place their flags from their own phones.", badge: "Step 2"),
+                    GuideCard(icon: "mappin.circle.fill", title: "Place Flags", body: "Flag players move to their starting spots and place their flags from their own phones, at least 40 m apart.", badge: "Step 2"),
                     GuideCard(icon: "shield.fill", title: "Set Safe Zones", body: "Team leaders place safe zones around their flags. These are the scoring areas.", badge: "Step 3"),
                     GuideCard(icon: "play.circle.fill", title: "Start the Match", body: "Once both flags and safe zones are ready, the match starts and both teams move.", badge: "Step 4")
                 ]
@@ -93,7 +93,7 @@ struct CTFInfoView: View {
                 icon: "gearshape.fill",
                 cards: [
                     GuideCard(icon: "hand.raised.fill", title: "Capture", body: "Get close to the enemy flag player to capture them. A captured flag moves with the capturing side."),
-                    GuideCard(icon: "arrow.uturn.backward", title: "Return", body: "If your flag is captured, get close to return it. Returned flags can be captured again."),
+                    GuideCard(icon: "arrow.uturn.backward", title: "Return", body: "If your flag is captured, get close to take it back, then return it at your safe zone. It can be captured again."),
                     GuideCard(icon: "shield.fill", title: "Safe Zones", body: "Safe zones are circular scoring areas. Bring both flags to your team safe zone to end the match."),
                     GuideCard(icon: "map.fill", title: "Map Features", body: "The map shows team sides, flag players, safe zones, and player locations so teams can coordinate in real time.")
                 ]

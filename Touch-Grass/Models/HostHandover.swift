@@ -25,9 +25,7 @@ enum HostHandover {
     /// or nobody is connected. Every device picks the same player from the
     /// same roster: the first connected one, preferring those still in play.
     static func successor(in session: GameSession, now: Date = Date()) -> Player? {
-        // CTF has no presence heartbeat, so a quiet host there may be fine.
         guard session.gameState == .active,
-              session.gameType == .manhunt || session.gameType == .zombieTag,
               let host = session.players.first(where: { $0.id == session.hostPlayerId }),
               now.timeIntervalSince(host.lastUpdated) > hostStaleAfter else {
             return nil

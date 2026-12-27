@@ -133,8 +133,8 @@ struct CTFGameEndView: View {
                     .padding(.bottom, 10)
 
                 statsRow(label: "Game Duration", value: timeString(from: gameStats.totalGameDuration()), isLast: false)
-                statsRow(label: "Final Score",
-                         value: "\(session.teamAScore) – \(session.teamBScore)",
+                statsRow(label: "Winner",
+                         value: session.winningTeam?.rawValue ?? "None",
                          isLast: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -287,13 +287,11 @@ struct CTFGameEndView: View {
     
     private var shareText: String {
         let duration = timeString(from: gameStats.totalGameDuration())
-        let finalScore = "\(session.teamAScore) - \(session.teamBScore)"
 
         return """
         🎮 Touch Grass - Capture The Flag Game Results
         
         \(outcome.title)
-        Final Score: \(finalScore)
         Duration: \(duration)
         
         Played on Touch Grass!

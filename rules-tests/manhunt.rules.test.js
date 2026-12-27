@@ -528,3 +528,145 @@ describe("Zombie Tag member updates", () => {
     }));
   });
 });
+
+describe("Capture The Flag member updates", () => {
+  const flagA = { ...player("flag-a", "flag-a-auth", "teamA"), isFlag: true };
+  const flagB = { ...player("flag-b", "flag-b-auth", "teamB"), isFlag: true };
+  const players = [
+    player("host-player", "host-auth", "teamA"),
+    flagA,
+    flagB,
+    player("runner-b", "runner-b-auth", "teamB"),
+  ];
+  const zone = { centerLatitude: 37.77, centerLongitude: -122.42, radius: 15, confirmedAt: 1 };
+  const ref = (uid) =>
+    testEnv.authenticatedContext(uid).firestore().doc("sessions/session-ctf");
+  const move = (playerIndex, fields) => ({ ctfMove: { playerIndex }, ...fields });
+  const moveFlag = (playerIndex, flagId, flagCarriers) => ({
+    ctfMove: { playerIndex, flagId },
+    flagCarriers,
+  });
+
+  async function seed(overrides = {}) {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await context.firestore().doc("sessions/session-ctf").set(
+        sessionBase({
+          ...roster(players),
+          id: "session-ctf",
+          gameType: "Capture The Flag",
+          gameState: "flagPlacement",
+          bubble: { startRadius: 300, startTime: 1 },
+          teamAFlagPlaced: false,
+          teamBFlagPlaced: false,
+          teamASafeZone: null,
+          teamBSafeZone: null,
+          flagCarriers: {},
+          ...overrides,
+        })
+      );
+    });
+  }
+  const ready = {
+    teamAFlagPlaced: true,
+    teamBFlagPlaced: true,
+    teamASafeZone: zone,
+    teamBSafeZone: zone,
+  };
+
+  it("runs a full round without the host's phone", async () => {
+    await seed();
+    await assertSucceeds(ref("flag-a-auth").update(move(1, { players, teamAFlagPlaced: true })));
+    await assertSucceeds(ref("flag-b-auth").update(move(2, { players, teamBFlagPlaced: true })));
+    await assertSucceeds(ref("flag-a-auth").update(move(1, { teamASafeZone: zone })));
+    await assertSucceeds(ref("runner-b-auth").update(move(3, { teamBSafeZone: zone })));
+    await assertSucceeds(
+      ref("runner-b-auth").update(move(3, { gameState: "active", "bubble.startTime": 99 }))
+    );
+    await assertSucceeds(
+      ref("runner-b-auth").update(moveFlag(3, "flag-a", { "flag-a": "runner-b" }))
+    );
+    await assertSucceeds(ref("flag-a-auth").update(moveFlag(1, "flag-a", {})));
+  });
+
+  it("lets a carrier undo a capture while the other flag is out", async () => {
+    await seed({
+      ...ready,
+      gameState: "active",
+      flagCarriers: { "flag-a": "runner-b", "flag-b": "host-player" },
+    });
+    await assertSucceeds(
+      ref("runner-b-auth").update(moveFlag(3, "flag-a", { "flag-b": "host-player" }))
+    );
+  });
+
+  it("lets a flag report being captured", async () => {
+    await seed({ ...ready, gameState: "active" });
+    await assertSucceeds(
+      ref("flag-a-auth").update(moveFlag(1, "flag-a", { "flag-a": "runner-b" }))
+    );
+  });
+
+  it("denies placing the other team's flag or safe zone", async () => {
+    await seed({ teamAFlagPlaced: true });
+    await assertFails(ref("flag-a-auth").update(move(1, { players, teamBFlagPlaced: true })));
+    await assertFails(ref("runner-b-auth").update(move(3, { teamASafeZone: zone })));
+  });
+
+  it("denies placing a flag as a regular player", async () => {
+    await seed();
+    await assertFails(ref("runner-b-auth").update(move(3, { players, teamBFlagPlaced: true })));
+  });
+
+  it("denies moving a safe zone that is already set", async () => {
+    await seed({ ...ready });
+    await assertFails(
+      ref("runner-b-auth").update(move(3, { teamBSafeZone: { ...zone, radius: 40 } }))
+    );
+  });
+
+  it("denies oversized safe zones", async () => {
+    await seed({ teamBFlagPlaced: true });
+    await assertFails(
+      ref("runner-b-auth").update(move(3, { teamBSafeZone: { ...zone, radius: 500 } }))
+    );
+  });
+
+  it("denies starting before setup is done, or changing the zone while starting", async () => {
+    await seed({ ...ready, teamBSafeZone: null });
+    await assertFails(
+      ref("runner-b-auth").update(move(3, { gameState: "active", "bubble.startTime": 99 }))
+    );
+    await seed({ ...ready });
+    await assertFails(
+      ref("runner-b-auth").update(move(3, { gameState: "active", "bubble.startRadius": 5 }))
+    );
+  });
+
+  it("denies moving someone else's flag, two flags at once, or using another roster row", async () => {
+    await seed({ ...ready, gameState: "active", flagCarriers: { "flag-b": "host-player" } });
+    await assertFails(ref("runner-b-auth").update(moveFlag(3, "flag-b", {})));
+    await assertFails(
+      ref("runner-b-auth").update(
+        moveFlag(3, "flag-a", { "flag-a": "runner-b", "flag-b": "runner-b" })
+      )
+    );
+    await assertFails(
+      ref("runner-b-auth").update(
+        moveFlag(0, "flag-a", { "flag-b": "host-player", "flag-a": "host-player" })
+      )
+    );
+  });
+
+  it("denies members ending the game or picking a winner", async () => {
+    await seed({ ...ready, gameState: "active" });
+    await assertFails(ref("runner-b-auth").update(move(3, { winningTeam: "Team B" })));
+    await assertFails(ref("runner-b-auth").update(move(3, { gameState: "ended" })));
+  });
+
+  it("denies outsiders", async () => {
+    await seed({ ...ready, gameState: "active" });
+    await assertFails(
+      ref("stranger-auth").update(moveFlag(3, "flag-a", { "flag-a": "runner-b" }))
+    );
+  });
+});

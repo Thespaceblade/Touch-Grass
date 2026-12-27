@@ -564,7 +564,7 @@ struct DebugTestPanelView: View {
                 // NOTE: Roles will be reassigned when game starts via beginGame()
                 // - Manhunt: assignRandomHunters() will assign hunters from all players
                 // - Zombie Tag: assignZombieTagRoles() will assign one zombie from all players
-                // - CTF: assignCTFTeams() will balance teams
+                // - CTF: players without a team join the smaller one
                 // So initial role doesn't matter - it's just a placeholder
                 let role: PlayerRole
                 switch session.gameType {
@@ -657,7 +657,7 @@ struct DebugTestPanelView: View {
                 // NOTE: Roles will be reassigned when game starts via beginGame()
                 // - Manhunt: assignRandomHunters() will assign hunters from all players
                 // - Zombie Tag: assignZombieTagRoles() will assign one zombie from all players
-                // - CTF: assignCTFTeams() will balance teams
+                // - CTF: players without a team join the smaller one
                 // So initial role doesn't matter - it's just a placeholder
                 let role: PlayerRole
                 switch currentSession.gameType {
