@@ -195,7 +195,12 @@ final class ManhuntEndToEndTests: XCTestCase {
 
     private func lastHiderLeavesTheZone() async throws {
         let runner = try XCTUnwrap(phones.first { $0.me?.role == .hider && $0.me?.isAlive == true })
+        // One GPS fix, then nothing: a hider who steps outside and stands still.
         runner.move(to: CLLocationCoordinate2D(latitude: center.latitude + 0.009, longitude: center.longitude))
+        let runnerId = runner.me?.id
+        try await onEveryPhone("where the hider went") { phone in
+            phone.players.contains { $0.id == runnerId && $0.latitude > self.center.latitude + 0.008 }
+        }
         try await onEveryPhone("a hider out for leaving the zone") { $0.livingHiders.isEmpty }
     }
 

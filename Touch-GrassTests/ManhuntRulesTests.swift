@@ -345,6 +345,22 @@ final class ManhuntRulesTests: XCTestCase {
         XCTAssertEqual(decoded?.playerId, "hider-1")
     }
 
+    func testServerUpdateKeepsThisPhonesOwnPosition() throws {
+        _ = makeLobby(extraPlayerNames: ["Hider A"], bubble: defaultBubble(startRadius: 80, enableShrinking: false))
+        let server = try XCTUnwrap(gameService.session)
+        var me = server.players[0]
+        me.latitude = hostLocation.latitude + 0.01
+        me.isAlive = true
+
+        var stale = server
+        stale.players[0].isAlive = false
+        let merged = GameService.keepingOwnPosition(of: me, in: stale)
+
+        XCTAssertEqual(merged.players[0].latitude, me.latitude, "Own GPS wins")
+        XCTAssertFalse(merged.players[0].isAlive, "Everything else comes from the server")
+        XCTAssertEqual(merged.players[1].latitude, server.players[1].latitude)
+    }
+
     func testHunterOutsideZoneIsFlaggedButNotEliminated() {
         let bubble = defaultBubble(startRadius: 80, enableShrinking: false)
         _ = makeLobby(extraPlayerNames: ["Hider A"], bubble: bubble)

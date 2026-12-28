@@ -2299,6 +2299,37 @@ final class GameService: ObservableObject {
         }
     }
     
+    /// This phone's GPS is newer than the server's copy of it, which can be
+    /// several seconds old. Taking the old one would move a player who just left
+    /// the zone back inside and cancel their countdown.
+    static func keepingOwnPosition(of player: Player?, in session: GameSession) -> GameSession {
+        guard let player,
+              CLLocationCoordinate2DIsValid(player.coordinate),
+              let index = session.players.firstIndex(where: { $0.id == player.id }) else { return session }
+        var session = session
+        session.players[index].latitude = player.latitude
+        session.players[index].longitude = player.longitude
+        return session
+    }
+
+    /// Sends a move that the rate limit held back. GPS goes quiet when a player
+    /// stops, so there may be no later update to carry it.
+    private func sendHeldBackLocationIfDue(now: Date = Date()) {
+        guard let pending = pendingLocationUpdate,
+              let session, tracksPresence(session),
+              remoteReadySessionId == session.id,
+              currentPlayer?.isAlive == true,
+              now.timeIntervalSince(lastFirestoreUpdate ?? .distantPast) >= firestoreUpdateInterval else { return }
+        if let last = lastUpdateCoordinate {
+            let moved = CLLocation(latitude: last.latitude, longitude: last.longitude)
+                .distance(from: CLLocation(latitude: pending.latitude, longitude: pending.longitude))
+            guard moved >= minUpdateDistance else { return }
+        }
+        lastFirestoreUpdate = now
+        lastUpdateCoordinate = pending
+        syncPendingLocationUpdate()
+    }
+
     // Force sync pending location update (called when game ends or on demand)
     func syncPendingLocationUpdate() {
         guard let session = session,
@@ -3996,6 +4027,7 @@ final class GameService: ObservableObject {
                 } else {
                     self.checkAndApplyShrinks()
                 }
+                self.sendHeldBackLocationIfDue()
                 self.checkOutOfBounds()
                 self.checkProximityCatches()
                 self.checkGameOver()
@@ -4683,6 +4715,10 @@ final class GameService: ObservableObject {
                 let previousCarriers = self.session?.flagCarriers ?? [:]
                 let lostFlagPlayer = self.session?.players.first { player in
                     player.isFlag && !session.players.contains { $0.id == player.id }
+                }
+
+                if self.session?.id == session.id, self.tracksPresence(session) {
+                    session = Self.keepingOwnPosition(of: self.currentPlayer, in: session)
                 }
 
                 self.session = session
