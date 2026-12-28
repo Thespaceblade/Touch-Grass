@@ -12,7 +12,7 @@ import Combine
 
 @MainActor
 final class FirestoreService: ObservableObject {
-    private let db = Firestore.firestore()
+    private let db: Firestore
     private var listener: ListenerRegistration?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -25,7 +25,9 @@ final class FirestoreService: ObservableObject {
         }
     }
     
-    init() {
+    /// Pass `db` only to connect as a different player, which the end-to-end test does.
+    init(db: Firestore = Firestore.firestore()) {
+        self.db = db
         // Configure date encoding/decoding for Firestore
         encoder.dateEncodingStrategy = .secondsSince1970
         decoder.dateDecodingStrategy = .secondsSince1970

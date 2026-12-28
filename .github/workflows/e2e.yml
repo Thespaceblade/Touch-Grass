@@ -1,0 +1,48 @@
+name: End to end
+
+on:
+  pull_request:
+    paths: ["Touch-Grass/**", "Touch-GrassTests/**", "Scripts/e2e.sh", "firestore.rules", ".github/workflows/e2e.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  manhunt:
+    name: Three-player Manhunt
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Add a placeholder Firebase config
+        run: |
+          cat > Touch-Grass/GoogleService-Info.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>API_KEY</key><string>AIzaPLACEHOLDER-not-a-real-key-00000000</string>
+            <key>GCM_SENDER_ID</key><string>123456789012</string>
+            <key>GOOGLE_APP_ID</key><string>1:123456789012:ios:0123456789abcdef012345</string>
+            <key>PROJECT_ID</key><string>demo-touch-grass</string>
+            <key>BUNDLE_ID</key><string>com.example.placeholder</string>
+            <key>PLIST_VERSION</key><string>1</string>
+          </dict></plist>
+          PLIST
+          plutil -lint Touch-Grass/GoogleService-Info.plist
+      - name: Play
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|rc' | sort -V | tail -1)
+          export DEVELOPER_DIR="$xcode/Contents/Developer"
+          npx --yes firebase-tools@14 emulators:exec --only auth,firestore --project demo-touch-grass Scripts/e2e.sh
