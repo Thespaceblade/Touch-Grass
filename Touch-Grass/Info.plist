@@ -11,7 +11,6 @@
     <key>UIBackgroundModes</key>
     <array>
         <string>location</string>
-        <string>remote-notification</string>
     </array>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Bluetooth is used to verify close proximity when tagging other players in the game.</string>

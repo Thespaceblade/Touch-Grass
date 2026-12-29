@@ -160,20 +160,16 @@ class SettingsManager: ObservableObject {
             clearedItems.append("Profile Picture")
         }
         
-        // Clear game statistics
+        // Clear game statistics, including per-mode and achievement counters
         if UserDefaults.standard.integer(forKey: "totalGamesPlayed") > 0 {
-            UserDefaults.standard.removeObject(forKey: "totalGamesPlayed")
             clearedItems.append("Game Statistics")
         }
-        
-        if UserDefaults.standard.integer(forKey: "totalWins") > 0 {
-            UserDefaults.standard.removeObject(forKey: "totalWins")
-        }
-        
-        if UserDefaults.standard.double(forKey: "totalPlaytime") > 0 {
-            UserDefaults.standard.removeObject(forKey: "totalPlaytime")
-        }
-        
+        ProfileService.shared.resetAchievementStats()
+
+        // Drop the copies held in memory, so they aren't shown or shared again
+        ProfileService.shared.displayName = ""
+        ProfileService.shared.clearCache()
+
         UserDefaults.standard.synchronize()
         return clearedItems
     }

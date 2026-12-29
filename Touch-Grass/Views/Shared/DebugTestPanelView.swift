@@ -845,7 +845,7 @@ struct DebugTestPanelView: View {
     }
 
     private func resetStats() {
-        profileService.resetAchievementStatsForTesting()
+        profileService.resetAchievementStats()
         print("✅ Debug: Reset all statistics (including per-mode and achievements counters)")
     }
     

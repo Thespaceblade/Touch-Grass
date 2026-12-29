@@ -390,6 +390,20 @@ struct SettingsView: View {
             sectionHeader(title: "Data & Privacy", icon: "hand.raised.fill")
 
             VStack(spacing: 0) {
+                Link(destination: URL(string: "https://thespaceblade.github.io/Touch-Grass/privacy.html")!) {
+                    settingRow(icon: "lock.shield.fill",
+                               iconColor: AppColors.grassPrimary,
+                               title: "Privacy Policy",
+                               subtitle: "What the app collects and why") {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(AppColors.cartoonInk.opacity(0.4))
+                    }
+                    .foregroundColor(AppColors.cartoonInk)
+                }
+
+                inkSeparator
+
                 Button(action: {
                     if settingsManager.hapticFeedbackEnabled { HapticFeedbackManager.shared.selection() }
                     settingsManager.clearCache()
@@ -456,18 +470,20 @@ struct SettingsView: View {
                     .foregroundColor(AppColors.cartoonInk)
                 }
 
-                inkSeparator
+                if let appStoreID {
+                    inkSeparator
 
-                Link(destination: URL(string: "https://apps.apple.com/app/id\(getAppStoreID())?action=write-review")!) {
-                    settingRow(icon: "star.fill",
-                               iconColor: AppColors.cartoonSun,
-                               title: "Rate App",
-                               subtitle: "Love the app? Leave a review") {
-                        Image(systemName: "arrow.up.right.square")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(AppColors.cartoonInk.opacity(0.4))
+                    Link(destination: URL(string: "https://apps.apple.com/app/id\(appStoreID)?action=write-review")!) {
+                        settingRow(icon: "star.fill",
+                                   iconColor: AppColors.cartoonSun,
+                                   title: "Rate App",
+                                   subtitle: "Love the app? Leave a review") {
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(AppColors.cartoonInk.opacity(0.4))
+                        }
+                        .foregroundColor(AppColors.cartoonInk)
                     }
-                    .foregroundColor(AppColors.cartoonInk)
                 }
             }
             .cartoonCard(cornerRadius: 16, shadowOffset: 4, borderWidth: 2)
@@ -676,5 +692,6 @@ struct SettingsView: View {
         return "Unknown"
     }
 
-    private func getAppStoreID() -> String { "1234567890" }
+    /// Set this once App Store Connect assigns the app's ID. "Rate App" stays hidden until then.
+    private let appStoreID: String? = nil
 }

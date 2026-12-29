@@ -28,3 +28,5 @@ Edit the marketing HTML/CSS in `DesignSystem/project/marketing/`, then copy into
 ```
 
 Or copy manually: `index.html`, `marketing.css`, `colors_and_type.css`, `cartoon.css`, `assets/`, and `assets/screenshots/`. Fix paths in `index.html` so shared assets use `assets/` (not `../assets/`).
+
+`privacy.html` lives only in `docs/`. The app's Settings screen links to it. After syncing, check that the footer of `index.html` still links to it.
