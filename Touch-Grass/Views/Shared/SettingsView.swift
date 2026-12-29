@@ -470,20 +470,18 @@ struct SettingsView: View {
                     .foregroundColor(AppColors.cartoonInk)
                 }
 
-                if let appStoreID {
-                    inkSeparator
+                inkSeparator
 
-                    Link(destination: URL(string: "https://apps.apple.com/app/id\(appStoreID)?action=write-review")!) {
-                        settingRow(icon: "star.fill",
-                                   iconColor: AppColors.cartoonSun,
-                                   title: "Rate App",
-                                   subtitle: "Love the app? Leave a review") {
-                            Image(systemName: "arrow.up.right.square")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(AppColors.cartoonInk.opacity(0.4))
-                        }
-                        .foregroundColor(AppColors.cartoonInk)
+                Link(destination: URL(string: "https://apps.apple.com/app/id\(appStoreID)?action=write-review")!) {
+                    settingRow(icon: "star.fill",
+                               iconColor: AppColors.cartoonSun,
+                               title: "Rate App",
+                               subtitle: "Love the app? Leave a review") {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(AppColors.cartoonInk.opacity(0.4))
                     }
+                    .foregroundColor(AppColors.cartoonInk)
                 }
             }
             .cartoonCard(cornerRadius: 16, shadowOffset: 4, borderWidth: 2)
@@ -692,6 +690,5 @@ struct SettingsView: View {
         return "Unknown"
     }
 
-    /// Set this once App Store Connect assigns the app's ID. "Rate App" stays hidden until then.
-    private let appStoreID: String? = nil
+    private let appStoreID = "6757165278"
 }
