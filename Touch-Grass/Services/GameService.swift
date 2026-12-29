@@ -61,6 +61,7 @@ final class GameService: ObservableObject {
     @Published var gameState: GameState = .lobby
     
     private var updateTimer: Timer?
+    private var isCleaningUpSessions = false
     private let locationService: LocationService
     private var notificationService: NotificationService {
         NotificationService.shared
@@ -1526,22 +1527,42 @@ final class GameService: ObservableObject {
             }
         }
 
-        // Schedule session cleanup after 5 minutes (allows "Play Again" functionality)
-        // This prevents Firestore storage bloat from old sessions
-        let sessionId = session.id
-        Task {
-            try? await Task.sleep(nanoseconds: 5 * 60 * 1_000_000_000)
+        scheduleCleanup(of: session.id)
+    }
 
-            if self.session?.id == sessionId,
-               self.session?.gameState == .ended {
-                do {
-                    try await firestoreService.deleteSession(sessionId)
-                    print("🗑️ Session cleaned up from Firestore: \(sessionId)")
-                } catch {
-                    print("❌ Error deleting session: \(error)")
+    /// Delete a finished game five minutes from now, which leaves time for
+    /// "Play Again". If the app closes first, the next launch deletes it.
+    private func scheduleCleanup(of sessionId: String) {
+        SessionCleanupStore.shared.markFinished(sessionId)
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(SessionCleanupStore.finishedDelay + 1) * 1_000_000_000)
+            await cleanUpHostedSessions()
+        }
+    }
+
+    /// Delete games this device hosted that are finished or abandoned.
+    /// The player must be signed in.
+    func cleanUpHostedSessions(now: Date = Date()) async {
+        guard !isCleaningUpSessions else { return }
+        isCleaningUpSessions = true
+        defer { isCleaningUpSessions = false }
+
+        let store = SessionCleanupStore.shared
+        for sessionId in store.due(now: now) {
+            if session?.id == sessionId, gameState != .ended {
+                store.markOpen(sessionId, now: now)
+                continue
+            }
+            do {
+                try await firestoreService.deleteSession(sessionId)
+                store.remove(sessionId)
+            } catch {
+                print("❌ Error deleting session \(sessionId): \(error)")
+                // Refused means it's already gone or someone else hosts it now.
+                // Anything else, such as no connection, is retried next time.
+                if FirestoreService.isPermissionDenied(error) {
+                    store.remove(sessionId)
                 }
-            } else {
-                print("⚠️ Session \(sessionId) was reused (Play Again), skipping cleanup")
             }
         }
     }
@@ -1684,6 +1705,7 @@ final class GameService: ObservableObject {
                 )
                 if isHostDevice || updatedSession.endReason == .hostLeft {
                     print("🏁 Host left; session ended for everyone: \(sessionId)")
+                    if isHostDevice { scheduleCleanup(of: sessionId) }
                 } else {
                     print("👋 Removed local player from session: \(sessionId)")
                 }
@@ -1882,6 +1904,7 @@ final class GameService: ObservableObject {
         // IMPORTANT: Update session and gameState together to trigger SwiftUI updates
         self.session = session
         self.gameState = .lobby  // This must be set AFTER session to ensure consistency
+        SessionCleanupStore.shared.markOpen(session.id)
         
         print("✅ Play Again - Game number: \(session.gameNumber)")
         print("✅ Game state set to: \(gameState)")
@@ -1953,6 +1976,7 @@ final class GameService: ObservableObject {
         // IMPORTANT: Update session and gameState together to trigger SwiftUI updates
         self.session = session
         self.gameState = .lobby  // This must be set AFTER session to ensure consistency
+        SessionCleanupStore.shared.markOpen(session.id)
         
         print("✅ Reset to Lobby - Game state set to: \(gameState)")
         
@@ -4845,6 +4869,9 @@ final class GameService: ObservableObject {
     /// session listener (throttled inside `GuestSessionStore`).
     private func saveResumeSnapshot(for session: GameSession, localPlayerId: String, force: Bool = false) {
         guard session.gameState != .ended else { return }
+        if session.isDeviceHost(playerId: localPlayerId) {
+            SessionCleanupStore.shared.markOpen(session.id)
+        }
         let snapshot = GuestSessionSnapshot(
             sessionId: session.id,
             joinCode: session.joinCode,

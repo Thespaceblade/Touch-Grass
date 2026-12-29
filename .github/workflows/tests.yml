@@ -33,8 +33,14 @@ jobs:
       - run: npx --yes firebase-tools@14 emulators:exec --only firestore --project demo-touch-grass "npm --prefix rules-tests test"
 
   app:
-    name: App build and unit tests
-    runs-on: macos-26
+    name: App build and unit tests (iOS ${{ matrix.ios }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ios: 26, runner: macos-26 }
+          - { ios: 18, runner: macos-15 } # the oldest version the app supports
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -65,7 +71,7 @@ jobs:
           for runtime, devices in json.load(sys.stdin)["devices"].items():
               m = re.search(r"iOS-(\d+)-(\d+)", runtime)
               for d in devices:
-                  if m and d["name"].startswith("iPhone"):
+                  if m and int(m[1]) == ${{ matrix.ios }} and d["name"].startswith("iPhone"):
                       found.append((int(m[1]), int(m[2]), d["name"], d["udid"]))
           best = max(found)
           print(best[:3], file=sys.stderr)

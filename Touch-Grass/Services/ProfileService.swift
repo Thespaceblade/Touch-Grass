@@ -374,8 +374,8 @@ final class ProfileService: ObservableObject {
         return fresh
     }
 
-    /// Debug / tests: reset extended stats (not display name or profile picture).
-    func resetAchievementStatsForTesting() {
+    /// Reset all game stats and achievements (not display name or profile picture).
+    func resetAchievementStats() {
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: totalGamesPlayedKey)
         defaults.removeObject(forKey: totalWinsKey)

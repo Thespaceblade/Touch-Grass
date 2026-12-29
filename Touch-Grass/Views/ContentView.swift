@@ -231,6 +231,7 @@ struct ContentView: View {
             // GameService so this is safe to call on every appear.
             Task { @MainActor in
                 await viewModel.resumeActiveSessionIfNeeded()
+                await viewModel.cleanUpHostedSessionsIfNeeded()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .profilePictureUpdated)) { _ in
@@ -387,6 +388,7 @@ struct ContentView: View {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 UNUserNotificationCenter.current().setBadgeCount(0)
+                Task { await viewModel.cleanUpHostedSessionsIfNeeded() }
             }
         }
     }

@@ -193,6 +193,13 @@ final class GameViewModel: ObservableObject {
         }
     }
     
+    /// Delete finished games that this device hosted, if any are due.
+    func cleanUpHostedSessionsIfNeeded() async {
+        guard !SessionCleanupStore.shared.due().isEmpty,
+              (try? await AuthService.shared.ensureSignedIn()) != nil else { return }
+        await gameService.cleanUpHostedSessions()
+    }
+
     // MARK: - Service Initialization
     
     /// Ensures services are initialized (called when game is selected)

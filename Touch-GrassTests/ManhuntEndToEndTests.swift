@@ -117,6 +117,9 @@ final class ManhuntEndToEndTests: XCTestCase {
         // Round 3: the host's phone dies.
         try await start(round: 3, duration: 1800)
         try await finishWithoutTheHost()
+        try await finishedGameIsDeleted()
+
+        try await peopleComeAndGoInTheLobby()
     }
 
     // MARK: - Steps
@@ -246,6 +249,62 @@ final class ManhuntEndToEndTests: XCTestCase {
             newHost.game.hostEliminatePlayer(playerId: oldHostId)
         }
         try await finish("round 3", winner: .hunters)
+    }
+
+    /// The new host reopens the app later, and the finished game leaves the server.
+    private func finishedGameIsDeleted() async throws {
+        let newHost = try XCTUnwrap(phones.first(where: \.isHost))
+        let joinCode = try XCTUnwrap(newHost.game.session?.joinCode)
+        let early = try await newHost.game.firestore.findSessionByCodeAnyState(joinCode)
+        XCTAssertNotNil(early, "Still there for Play Again")
+
+        await newHost.game.cleanUpHostedSessions(now: Date().addingTimeInterval(SessionCleanupStore.finishedDelay + 60))
+        try await wait("the finished game deleted") {
+            try await newHost.game.firestore.findSessionByCodeAnyState(joinCode) == nil
+        }
+    }
+
+    /// The two remaining phones start over: a wrong code, a guest who leaves
+    /// and comes back, and a host who closes the lobby.
+    private func peopleComeAndGoInTheLobby() async throws {
+        phones.forEach { $0.game.abandonSessionLocally(reason: "test") }
+        let newHost = phones[0], guest = phones[1]
+
+        newHost.game.createSession(hostName: newHost.name, hostLocation: center, playerId: newHost.uid)
+        let joinCode = try XCTUnwrap(newHost.game.session?.joinCode)
+        try await wait("second lobby saved") {
+            try await guest.game.firestore.findSessionByCode(joinCode) != nil
+        }
+
+        // Join codes run from 100000 to 999999, so this one never exists.
+        let (joinedWrongCode, problem) = await join(guest, code: "000000")
+        XCTAssertFalse(joinedWrongCode)
+        XCTAssertNotNil(problem, "The player is told why")
+
+        for attempt in 1...2 {
+            let (joined, problem) = await join(guest, code: joinCode)
+            XCTAssertTrue(joined, problem ?? "")
+            try await onEveryPhone("join \(attempt)") { $0.players.count == 2 }
+            if attempt == 1 {
+                let left = await guest.game.leaveSession()
+                XCTAssertTrue(left)
+                XCTAssertNil(guest.game.session)
+                try await wait("the guest gone from the lobby") { newHost.players.count == 1 }
+            }
+        }
+
+        let closed = await newHost.game.leaveSession()
+        XCTAssertTrue(closed)
+        try await wait("the guest told the host left") {
+            guest.game.session?.gameState == .ended && guest.game.session?.endReason == .hostLeft
+        }
+    }
+
+    private func join(_ phone: Phone, code: String) async -> (Bool, String?) {
+        await phone.game.joinGame(
+            joinCode: code, playerName: phone.name, playerLocation: center,
+            expectedGameType: .manhunt, playerId: phone.uid
+        )
     }
 
     // MARK: - Helpers
