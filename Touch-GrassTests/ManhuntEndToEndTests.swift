@@ -117,6 +117,7 @@ final class ManhuntEndToEndTests: XCTestCase {
         // Round 3: the host's phone dies.
         try await start(round: 3, duration: 1800)
         try await finishWithoutTheHost()
+        try await finishedGameIsDeleted()
     }
 
     // MARK: - Steps
@@ -246,6 +247,19 @@ final class ManhuntEndToEndTests: XCTestCase {
             newHost.game.hostEliminatePlayer(playerId: oldHostId)
         }
         try await finish("round 3", winner: .hunters)
+    }
+
+    /// The new host reopens the app later, and the finished game leaves the server.
+    private func finishedGameIsDeleted() async throws {
+        let newHost = try XCTUnwrap(phones.first(where: \.isHost))
+        let joinCode = try XCTUnwrap(newHost.game.session?.joinCode)
+        let early = try await newHost.game.firestore.findSessionByCodeAnyState(joinCode)
+        XCTAssertNotNil(early, "Still there for Play Again")
+
+        await newHost.game.cleanUpHostedSessions(now: Date().addingTimeInterval(SessionCleanupStore.finishedDelay + 60))
+        try await wait("the finished game deleted") {
+            try await newHost.game.firestore.findSessionByCodeAnyState(joinCode) == nil
+        }
     }
 
     // MARK: - Helpers

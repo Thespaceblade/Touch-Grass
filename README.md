@@ -114,6 +114,17 @@ npm test
 
 Uses the Firestore rules emulator against `../firestore.rules`.
 
+**Delete abandoned games** (once per Firebase project):
+
+The host's app deletes finished games. To also delete games whose host never comes back, turn on Firestore's time-to-live policy for the `expiresAt` field:
+
+```bash
+gcloud firestore fields ttls update expiresAt --collection-group=sessions --enable-ttl --project touch-grass-67
+gcloud firestore fields ttls update expiresAt --collection-group=joinCodes --enable-ttl --project touch-grass-67
+```
+
+Games created before `expiresAt` was added need to be deleted by hand.
+
 **Deploy rules** (when ready):
 
 ```bash

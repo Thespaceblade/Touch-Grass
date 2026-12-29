@@ -189,13 +189,17 @@ final class FirestoreService: ObservableObject {
     func createSession(_ session: GameSession) async throws {
         let sessionRef = db.collection("sessions").document(session.id)
         let joinCodeRef = db.collection("joinCodes").document(session.joinCode)
-        let data = try sessionToDictionary(session)
+        // A Firestore TTL policy on `expiresAt` deletes games whose host never comes back.
+        let expiresAt = Timestamp(date: Date().addingTimeInterval(SessionCleanupStore.abandonedDelay))
+        var data = try sessionToDictionary(session)
+        data["expiresAt"] = expiresAt
         let joinCodeData: [String: Any] = [
             "sessionId": session.id,
             "joinCode": session.joinCode,
             "hostId": session.hostId,
             "gameType": session.gameType.rawValue,
-            "createdAt": FieldValue.serverTimestamp()
+            "createdAt": FieldValue.serverTimestamp(),
+            "expiresAt": expiresAt
         ]
 
         let batch = db.batch()
@@ -1421,7 +1425,12 @@ final class FirestoreService: ObservableObject {
     }
     
     // MARK: - Delete Session
-    
+
+    static func isPermissionDenied(_ error: Error) -> Bool {
+        let error = error as NSError
+        return error.domain == FirestoreErrorDomain && error.code == FirestoreErrorCode.permissionDenied.rawValue
+    }
+
     func deleteSession(_ sessionId: String) async throws {
         let sessionRef = db.collection("sessions").document(sessionId)
         let sessionDocument = try await sessionRef.getDocument()
